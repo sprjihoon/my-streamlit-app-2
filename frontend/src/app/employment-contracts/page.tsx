@@ -123,6 +123,30 @@ const EMPTY_FORM: ContractForm = {
   pay_day: 15,
 };
 
+function oneYearTerm(start: string) {
+  const parts = (start || '').slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((part) => !Number.isFinite(part))) return '';
+  const [year, month, day] = parts;
+  const ended = new Date(Date.UTC(year + 1, month - 1, day));
+  if (Number.isNaN(ended.getTime()) || ended.getUTCMonth() !== month - 1) {
+    const fallback = new Date(Date.UTC(year + 1, month - 1, 28));
+    fallback.setUTCDate(fallback.getUTCDate() - 1);
+    return fallback.toISOString().slice(0, 10);
+  }
+  ended.setUTCDate(ended.getUTCDate() - 1);
+  return ended.toISOString().slice(0, 10);
+}
+
+function blankAutoEnd<T extends { hire_date?: string; contract_start?: string; contract_end?: string }>(input: T): T {
+  const end = (input.contract_end || '').slice(0, 10);
+  if (!end) return { ...input, contract_end: '' };
+  const starts = [input.contract_start || '', input.hire_date || ''];
+  if (starts.some((start) => start && end === oneYearTerm(start))) {
+    return { ...input, contract_end: '' };
+  }
+  return input;
+}
+
 function won(value: number) {
   return `${Math.round(value || 0).toLocaleString('ko-KR')}원`;
 }
@@ -205,7 +229,7 @@ export default function EmploymentContractsPage() {
       return;
     }
     setOnceId(null);
-    setForm({ ...EMPTY_FORM, ...data.input });
+    setForm(blankAutoEnd({ ...EMPTY_FORM, ...data.input }));
     setRrnLocked(!!data.rrn_locked);
     setRenewal(!!data.renewal);
     setWorkerSealed(!!data.worker_sealed);
@@ -272,7 +296,7 @@ export default function EmploymentContractsPage() {
         return;
       }
       const data = await res.json();
-      const next = { ...EMPTY_FORM, ...data.input } as ContractForm;
+      const next = blankAutoEnd({ ...EMPTY_FORM, ...data.input } as ContractForm);
       const basis = next.pay_basis === 'taxable' || next.pay_basis === 'annual' ? next.pay_basis : 'net';
       setEditingId(userId);
       setForm({

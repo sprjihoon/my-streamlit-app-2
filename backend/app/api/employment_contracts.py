@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -162,7 +162,56 @@ def ensure_contract_tables() -> None:
             )
             """
         )
+        _clear_auto_one_year_draft_ends(con)
         con.commit()
+
+
+def _one_year_term(start: str) -> str:
+    """예전 초안이 쓰던 1년 만료일. 지금은 기본값을 비운다."""
+    try:
+        year, month, day = [int(part) for part in start[:10].split("-")]
+        ended = date(year + 1, month, day)
+    except ValueError:
+        try:
+            year, month, _day = [int(part) for part in start[:10].split("-")]
+            ended = date(year + 1, month, 28)
+        except ValueError:
+            return ""
+    return (ended - timedelta(days=1)).isoformat()
+
+
+def _blank_auto_contract_end(payload: dict) -> dict:
+    shown = dict(payload)
+    end = (shown.get("contract_end") or "").strip()[:10]
+    if not end:
+        shown["contract_end"] = ""
+        return shown
+    for start in ((shown.get("contract_start") or "").strip()[:10], (shown.get("hire_date") or "").strip()[:10]):
+        if start and end == _one_year_term(start):
+            shown["contract_end"] = ""
+            return shown
+    return shown
+
+
+def _clear_auto_one_year_draft_ends(con) -> None:
+    rows = con.execute(
+        """
+        SELECT id, contract_start, hire_date, contract_end
+        FROM employment_contracts
+        WHERE status = 'draft'
+        """
+    ).fetchall()
+    for contract_id, start, hire, end in rows:
+        payload = _blank_auto_contract_end({
+            "contract_start": start or "",
+            "hire_date": hire or "",
+            "contract_end": end or "",
+        })
+        if (end or "").strip() and not payload["contract_end"]:
+            con.execute(
+                "UPDATE employment_contracts SET contract_end = '' WHERE id = ?",
+                (contract_id,),
+            )
 
 
 def _contract_dir() -> Path:
@@ -437,7 +486,7 @@ def _insert_contract(con, user_id: int, payload: dict, calc: dict | None, status
 
 def _contract_defaults(existing: dict | None, position: str, join_date: str) -> dict:
     current = dict(existing or {})
-    return {
+    return _blank_auto_contract_end({
         "employee_name": current.get("employee_name") or "",
         "job_title": current.get("job_title") or "",
         "rank_title": current.get("rank_title") or position or "",
@@ -465,7 +514,7 @@ def _contract_defaults(existing: dict | None, position: str, join_date: str) -> 
         "break_time": current.get("break_time") or "1시간 (12~13)",
         "work_days": current.get("work_days") or "주중 평균 5일 근무",
         "pay_day": current.get("pay_day") or 15,
-    }
+    })
 
 
 def apply_payroll_contract_fields(lines: list[dict]) -> dict:
@@ -780,7 +829,7 @@ def get_contract_draft(user_id: int, token: str):
             ).fetchone()
             sealed_at = (sealed_row[0] or "") if sealed_row else ""
     if draft:
-        shown = dict(draft["input"])
+        shown = _blank_auto_contract_end(dict(draft["input"]))
         if locked:
             shown["resident_id"] = locked
         if not actor["is_admin"]:
@@ -1243,7 +1292,7 @@ def reactivate_contract(user_id: int, token: str):
         if not latest or latest[1] != "completed":
             raise HTTPException(status_code=400, detail="완료된 계약이 없습니다.")
         stored = _load_contract(con, latest[0])
-        payload = stored["input"]
+        payload = _blank_auto_contract_end(stored["input"])
         draft_id = _insert_contract(con, user_id, payload, stored["calc"], "draft")
         con.commit()
     add_log(

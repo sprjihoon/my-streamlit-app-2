@@ -186,6 +186,24 @@ def test_new_contract_leaves_end_date_blank(isolated_runtime):
     saved = client.get(f"/employment-contracts/users/{staff_id}", params={"token": "admin-tok"})
     assert saved.status_code == 200
     assert saved.json()["input"]["contract_end"] == ""
+
+    filled = client.put(
+        f"/employment-contracts/users/{staff_id}",
+        params={"token": "admin-tok"},
+        json=_sample(contract_start="2026-10-01", contract_end="2027-09-30"),
+    )
+    assert filled.status_code == 200, filled.text
+    cleared = client.get(f"/employment-contracts/users/{staff_id}", params={"token": "admin-tok"})
+    assert cleared.status_code == 200
+    assert cleared.json()["input"]["contract_end"] == ""
+    kept = client.put(
+        f"/employment-contracts/users/{staff_id}",
+        params={"token": "admin-tok"},
+        json=_sample(contract_start="2026-10-01", contract_end="2028-09-30"),
+    )
+    assert kept.status_code == 200, kept.text
+    again = client.get(f"/employment-contracts/users/{staff_id}", params={"token": "admin-tok"})
+    assert again.json()["input"]["contract_end"] == "2028-09-30"
     _worker_confirms(client, staff_id)
     completed = client.post(
         f"/employment-contracts/users/{staff_id}/complete",
