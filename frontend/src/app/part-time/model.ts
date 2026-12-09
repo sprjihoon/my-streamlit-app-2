@@ -91,17 +91,27 @@ export async function downloadPartTimeSlipPdf(year: number, month: number, worke
   URL.revokeObjectURL(url);
 }
 
-export async function downloadPartTimeExcel(year: number, month: number) {
+async function downloadPartTimeFile(path: string, filename: string, year: number, month: number) {
   const token = localStorage.getItem('token') || '';
-  const res = await fetch(`${API}/part-time/xlsx?token=${encodeURIComponent(token)}&year=${year}&month=${month}`);
+  const res = await fetch(`${API}${path}?token=${encodeURIComponent(token)}&year=${year}&month=${month}`);
   if (!res.ok) throw new Error(await apiError(res));
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `틸리언 ${year}년 ${String(month).padStart(2, '0')}월 잡급대장.xlsx`;
+  link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+export async function downloadPartTimeExcel(year: number, month: number) {
+  const stamp = `${year}년 ${String(month).padStart(2, '0')}월`;
+  await downloadPartTimeFile('/part-time/xlsx', `틸리언 ${stamp} 알바 근무시간.xlsx`, year, month);
+}
+
+export async function downloadPartTimeWageLedger(year: number, month: number) {
+  const stamp = `${year}년 ${String(month).padStart(2, '0')}월`;
+  await downloadPartTimeFile('/part-time/wage-ledger', `틸리언 ${stamp} 잡급대장.xlsx`, year, month);
 }
 
 export function canManagePartTime() {

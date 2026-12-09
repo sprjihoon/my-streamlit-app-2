@@ -11,9 +11,14 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from backend.app.api.employment_contracts import _company, apply_payroll_contract_fields, ensure_contract_tables
+from backend.app.api.employment_contracts import (
+    _blank_auto_contract_end,
+    _company,
+    apply_payroll_contract_fields,
+    ensure_contract_tables,
+)
 from backend.app.api.logs import add_log
-from backend.app.services.employment_contract.calc import calculate_contract_pay
+from backend.app.services.employment_contract.calc import calculate_contract_pay, settle_consultant_pay
 from backend.app.services.payroll_ledger.excel import fill_official_xlsx, parse_payroll_xlsx, render_payroll_xlsx
 from backend.app.services.payroll_ledger.october_2026 import october_2026_lines
 from logic.db import get_connection
@@ -296,7 +301,12 @@ def _lines_from_contracts(year: int, month: int) -> tuple[list[dict], list[str]]
     left_ids, _left_names = _left_before_month(year, month)
     for row in rows:
         contract_start = row[9] or ""
-        contract_end = row[10] or ""
+        hire_date = row[8] or ""
+        contract_end = _blank_auto_contract_end({
+            "contract_start": contract_start,
+            "hire_date": hire_date,
+            "contract_end": row[10] or "",
+        })["contract_end"]
         name = (row[4] or row[2] or "").strip()
         if row[0] in left_ids or not _covers(start, end, contract_start, contract_end):
             continue
@@ -399,50 +409,61 @@ def _left_before_month(year: int, month: int) -> tuple[set[int], set[str]]:
     return ids, names
 
 
-def _inactive_names(year: int, month: int) -> set[str]:
-    start, end, _label = _period(year, month)
-    ensure_contract_tables()
-    with get_connection() as con:
-        rows = con.execute(
-            """
-            SELECT COALESCE(c.employee_name, u.nickname, ''),
-                   c.contract_start, c.contract_end
-            FROM users u
-            JOIN employment_contracts c ON c.id = (
-                SELECT id FROM employment_contracts
-                WHERE user_id = u.user_id
-                ORDER BY id DESC
-                LIMIT 1
-            )
-            """
-        ).fetchall()
-    ended = set()
-    for row in rows:
-        name = (row[0] or "").strip()
-        if name and not _covers(start, end, row[1] or "", row[2] or ""):
-            ended.add(name)
-    return ended
+_PAY_INPUTS = (
+    "net_pay",
+    "vehicle_allowance",
+    "meal_allowance",
+    "position_allowance",
+    "base_hours",
+    "overtime_hours",
+    "holiday_hours",
+    "night_hours",
+)
+
+
+def _same_pay_inputs(previous: dict, contract: dict) -> bool:
+    def number(line: dict, key: str) -> float:
+        try:
+            return float(line.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return all(number(previous, key) == number(contract, key) for key in _PAY_INPUTS)
 
 
 def _lines_for_month(year: int, month: int) -> tuple[list[dict], list[str], bool]:
+    """전월 급여대장의 국민연금·소득세·입사일을 유지한다.
+
+    근로계약으로 다시 계산하면 간이세액과 4.75% 연금이 노무사 대장과 달라진다.
+    실수령·수당·근로시간이 같으면 전월 금액을 그대로 넘긴다.
+    계약 기간이 지나도 퇴사 처리 전에는 전월 대장에 남긴다.
+    """
     contract_lines, skipped = _lines_from_contracts(year, month)
     previous = _previous_ledger(year, month)
     if not previous:
         return contract_lines, skipped, False
     by_name = {(line.get("employee_name") or "").strip(): line for line in contract_lines}
     left_ids, left_names = _left_before_month(year, month)
-    ended = _inactive_names(year, month) | left_names
     merged: list[dict] = []
     seen: set[str] = set()
     for line in previous["lines"]:
         name = (line.get("employee_name") or "").strip()
-        if not name or name in ended or line.get("user_id") in left_ids:
+        if not name or name in left_names or line.get("user_id") in left_ids:
             continue
+        contract = by_name.get(name)
+        carried = dict(line)
+        if contract:
+            carried["user_id"] = contract.get("user_id") or carried.get("user_id") or 0
+            carried["contract_id"] = contract.get("contract_id")
+            if not _same_pay_inputs(line, contract):
+                for key in _PAY_INPUTS:
+                    carried[key] = contract.get(key) or 0
+                carried = _recalc_line(carried)
         seen.add(name)
-        merged.append(dict(by_name.get(name) or line))
+        merged.append(carried)
     for line in contract_lines:
         name = (line.get("employee_name") or "").strip()
-        if name and name not in seen:
+        if name and name not in seen and name not in left_names and line.get("user_id") not in left_ids:
             merged.append(dict(line))
             seen.add(name)
     for seq, line in enumerate(merged, start=1):
@@ -450,39 +471,20 @@ def _lines_for_month(year: int, month: int) -> tuple[list[dict], list[str], bool
     return merged, skipped, True
 
 
-def _dependents_for(line: dict) -> int:
-    with get_connection() as con:
-        row = None
-        if line.get("contract_id"):
-            row = con.execute(
-                "SELECT dependents FROM employment_contracts WHERE id = ?",
-                (line["contract_id"],),
-            ).fetchone()
-        if row is None and line.get("user_id"):
-            row = con.execute(
-                """
-                SELECT dependents FROM employment_contracts
-                WHERE user_id = ? ORDER BY id DESC LIMIT 1
-                """,
-                (line["user_id"],),
-            ).fetchone()
-    value = int(row[0] or 1) if row else 1
-    return value if 1 <= value <= 10 else 1
-
-
 def _recalc_line(line: dict) -> dict:
-    payload = {
-        "net_pay": int(line.get("net_pay") or 0),
-        "meal_allowance": int(line.get("meal_allowance") or 0),
-        "vehicle_allowance": int(line.get("vehicle_allowance") or 0),
-        "position_allowance": int(line.get("position_allowance") or 0),
-        "dependents": _dependents_for(line),
-        "base_hours": line.get("base_hours") or 209,
-        "overtime_hours": line.get("overtime_hours") or 0,
-        "holiday_hours": line.get("holiday_hours") or 0,
-        "night_hours": line.get("night_hours") or 0,
-    }
-    calc = calculate_contract_pay(payload)
+    """국민연금과 소득세는 유지하고, 노무사 대장 수식으로 보험료와 기본급을 다시 구한다."""
+    calc = settle_consultant_pay(
+        net=int(line.get("net_pay") or 0),
+        meal=int(line.get("meal_allowance") or 0),
+        vehicle=int(line.get("vehicle_allowance") or 0),
+        position=int(line.get("position_allowance") or 0),
+        pension=int(line.get("pension") or 0),
+        income_tax=int(line.get("income_tax") or 0),
+        base_hours=float(line.get("base_hours") or 209),
+        overtime_hours=float(line.get("overtime_hours") or 0),
+        holiday_hours=float(line.get("holiday_hours") or 0),
+        night_hours=float(line.get("night_hours") or 0),
+    )
     extras = (
         int(line.get("annual_leave_pay") or 0)
         + int(line.get("special_pay") or 0)

@@ -642,12 +642,12 @@ def validate_recipient_name(name: str) -> str:
 
 
 def printed_recipient_name(local: str, posted: str) -> str:
-    """출력서류 수취인. 입력 원문과 도착국 발음 영문이 다르면 나란히 찍는다."""
+    """출력서류 수취인. 영문 이름 뒤에 입력 원문을 괄호로 붙인다."""
     original = " ".join(str(local or "").split())
     english = " ".join(str(posted or "").split())
     if not original or original == english:
         return english or original
-    return f"{original} {english}"
+    return f"{english} ({original})"
 
 
 def split_sender_tel(phone: str, fallback: dict[str, str]) -> dict[str, str]:

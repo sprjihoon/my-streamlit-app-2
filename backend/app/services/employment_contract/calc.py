@@ -43,6 +43,75 @@ def _deductions(taxable: int, dependents: int = 1) -> dict[str, int]:
     }
 
 
+def settle_consultant_pay(
+    *,
+    net: int,
+    meal: int,
+    vehicle: int,
+    position: int,
+    pension: int,
+    income_tax: int,
+    base_hours: float,
+    overtime_hours: float,
+    holiday_hours: float,
+    night_hours: float,
+) -> dict:
+    """노무사 급여대장 수식. 국민연금과 소득세는 그대로 두고 나머지를 맞춘다.
+
+    과세 월급은 실수령액에 공제를 더하고 차량지원만 뺀 값이다.
+    건강보험, 장기요양, 고용보험, 주민세는 그 금액으로 반복해서 구한다.
+    """
+    if base_hours <= 0:
+        raise ValueError("기본근로시간은 0보다 커야 합니다.")
+    local = _down(income_tax * 0.1, 10)
+    taxable = max(int(net) - int(vehicle), 0)
+    health = care = employment = 0
+    for _ in range(40):
+        health = _down(taxable * HEALTH_RATE, 10)
+        care = _down(health * CARE_RATE, 10)
+        employment = _down(taxable * EMPLOYMENT_RATE, 10)
+        deductions = int(pension) + health + care + int(income_tax) + local + employment
+        nxt = int(net) + deductions - int(vehicle)
+        if nxt < 0:
+            nxt = 0
+        if nxt == taxable:
+            break
+        taxable = nxt
+    gross = taxable + int(meal) + int(vehicle)
+    deductions = int(pension) + health + care + int(income_tax) + local + employment
+    denominator = float(base_hours) + float(overtime_hours) * 1.5
+    hourly = gross / denominator if denominator else 0.0
+    overtime_pay = int(round(hourly * float(overtime_hours) * 1.5))
+    holiday_pay = int(round(hourly * float(holiday_hours) * 1.5))
+    night_pay = int(round(hourly * float(night_hours) * 0.5))
+    base_pay = gross - overtime_pay - holiday_pay - night_pay - int(meal) - int(vehicle) - int(position)
+    return {
+        "taxable": taxable,
+        "gross": gross,
+        "net": gross - deductions,
+        "deduction_total": deductions,
+        "pension": int(pension),
+        "health": health,
+        "care": care,
+        "income_tax": int(income_tax),
+        "local_tax": local,
+        "employment": employment,
+        "industrial": _down(taxable * INDUSTRIAL_RATE, 10),
+        "hourly": int(round(hourly)),
+        "base_pay": base_pay,
+        "overtime_pay": overtime_pay,
+        "holiday_pay": holiday_pay,
+        "night_pay": night_pay,
+        "meal_allowance": int(meal),
+        "vehicle_allowance": int(vehicle),
+        "position_allowance": int(position),
+        "base_hours": float(base_hours),
+        "overtime_hours": float(overtime_hours),
+        "holiday_hours": float(holiday_hours),
+        "night_hours": float(night_hours),
+    }
+
+
 def industrial_insurance(line_or_taxable) -> int:
     """산재보험(회사부담). 실수령 공제에는 넣지 않는다."""
     if isinstance(line_or_taxable, dict):

@@ -133,6 +133,8 @@ class OverseasSubmitRequest(BaseModel):
     boxheight: int
     items: list[InvoiceItem] = Field(default_factory=list)
     notes: str = ""
+    bundle_no: str = ""
+    management_no: str = ""
     confirm: bool = False
     test_mode: bool = False
     force_duplicate: bool = False
@@ -248,7 +250,7 @@ def ensure_overseas_tables() -> None:
             con.execute(
                 "ALTER TABLE overseas_shipping_requests ADD COLUMN customs_gubun TEXT DEFAULT 'merchandise'"
             )
-        for column in ("treat_status", "treat_status_name", "treat_event_at", "treat_office"):
+        for column in ("treat_status", "treat_status_name", "treat_event_at", "treat_office", "bundle_no", "management_no"):
             try:
                 con.execute(f"SELECT {column} FROM overseas_shipping_requests LIMIT 1")
             except Exception:
@@ -1605,6 +1607,16 @@ def _item_signature(items: list[dict[str, Any]] | None) -> tuple[Any, ...]:
     return tuple(sorted(rows))
 
 
+def _shipment_key(bundle_no: Any, management_no: Any) -> str:
+    bundle = str(bundle_no or "").strip()
+    if bundle:
+        return f"bundle:{bundle}"
+    management = str(management_no or "").strip()
+    if management:
+        return f"manage:{management}"
+    return ""
+
+
 def _parcel_signature(
     *,
     method: Any,
@@ -1621,6 +1633,8 @@ def _parcel_signature(
     addr3: Any,
     sender_name: Any,
     items: list[dict[str, Any]] | None,
+    bundle_no: Any = "",
+    management_no: Any = "",
 ) -> tuple[Any, ...]:
     return (
         _norm_text(method),
@@ -1637,6 +1651,7 @@ def _parcel_signature(
         _norm_text(addr3),
         _norm_text(sender_name),
         _item_signature(items),
+        _shipment_key(bundle_no, management_no),
     )
 
 
@@ -1668,11 +1683,14 @@ def _save_overseas(req: OverseasSubmitRequest, user: dict[str, Any]):
         addr3=validated["receiveaddr3"],
         sender_name=(validated.get("sender") or {}).get("name"),
         items=list(validated.get("items") or []),
+        bundle_no=req.bundle_no,
+        management_no=req.management_no,
     )
     duplicate_sql = """
         SELECT id, tracking_no, is_test, shipping_method, countrycd, contents_type, customs_gubun,
                totweight, boxlength, boxwidth, boxheight, recipient_zip,
-               recipient_addr1, recipient_addr2, recipient_addr3, sender_name, item_list
+               recipient_addr1, recipient_addr2, recipient_addr3, sender_name, item_list,
+               bundle_no, management_no
         FROM overseas_shipping_requests
         WHERE created_by=? AND recipient_phone=? AND status='requested' AND created_at LIKE ?
     """
@@ -1708,6 +1726,8 @@ def _save_overseas(req: OverseasSubmitRequest, user: dict[str, Any]):
                 addr3=row[14],
                 sender_name=row[15],
                 items=stored_items,
+                bundle_no=row[17],
+                management_no=row[18],
             )
             if signature == incoming:
                 existing = row
@@ -1766,8 +1786,9 @@ def _save_overseas(req: OverseasSubmitRequest, user: dict[str, Any]):
                 recipient_addr1, recipient_addr2, recipient_addr3,
                 totweight, boxlength, boxwidth, boxheight, item_list,
                 tracking_no, req_no, receive_seq, ems_fee, post_office,
-                status, is_test, apply_snapshot, notes, created_by, created_at, ddp_krw, customs_gubun
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                status, is_test, apply_snapshot, notes, created_by, created_at, ddp_krw, customs_gubun,
+                bundle_no, management_no
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 order_no,
@@ -1808,6 +1829,8 @@ def _save_overseas(req: OverseasSubmitRequest, user: dict[str, Any]):
                 created_at,
                 ddp_krw,
                 validated.get("customs_gubun") or "merchandise",
+                str(req.bundle_no or "").strip(),
+                str(req.management_no or "").strip(),
             ),
         )
         row_id = cur.lastrowid

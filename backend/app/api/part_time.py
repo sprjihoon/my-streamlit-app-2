@@ -14,6 +14,7 @@ from backend.app.api.logs import add_log
 from backend.app.services.part_time.calc import choose_pay_regime, minimum_wage, settle_part_time_pay, weekly_holiday_pay
 from backend.app.services.part_time.calendar_actions import normalize_clock, shift_times
 from backend.app.services.part_time.excel import render_part_time_xlsx
+from backend.app.services.part_time.wage_ledger import render_part_time_wage_ledger_xlsx
 from backend.app.services.part_time.slip_pdf import render_part_time_slips_pdf
 from backend.app.services.part_time.october_2026 import OCTOBER_2026_START, october_2026_people
 from logic.db import get_connection
@@ -776,9 +777,7 @@ def _company_for_excel() -> dict:
     return {"company_name": row[0] or "틸리언", "business_number": row[1] or ""}
 
 
-@router.get("/xlsx")
-def download_xlsx(year: int, month: int, token: str):
-    _admin(token)
+def _excel_people(year: int, month: int, token: str) -> list[dict]:
     data = month_calendar(year, month, token)
     with get_connection() as con:
         rows = con.execute("SELECT id, resident_id FROM part_time_workers").fetchall()
@@ -801,10 +800,28 @@ def download_xlsx(year: int, month: int, token: str):
             "resident_id": resident.get(slip["worker_id"]) or "",
             "hours_by_day": hours_by_day,
         })
-    content = render_part_time_xlsx(year, month, _company_for_excel(), people)
-    filename = quote(f"틸리언 {year}년 {month:02d}월 잡급대장.xlsx")
+    return people
+
+
+def _xlsx_response(content: bytes, filename: str) -> Response:
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
     )
+
+
+@router.get("/xlsx")
+def download_xlsx(year: int, month: int, token: str):
+    _admin(token)
+    people = _excel_people(year, month, token)
+    content = render_part_time_xlsx(year, month, _company_for_excel(), people)
+    return _xlsx_response(content, f"틸리언 {year}년 {month:02d}월 알바 근무시간.xlsx")
+
+
+@router.get("/wage-ledger")
+def download_wage_ledger(year: int, month: int, token: str):
+    _admin(token)
+    people = _excel_people(year, month, token)
+    content = render_part_time_wage_ledger_xlsx(year, month, _company_for_excel(), people)
+    return _xlsx_response(content, f"틸리언 {year}년 {month:02d}월 잡급대장.xlsx")

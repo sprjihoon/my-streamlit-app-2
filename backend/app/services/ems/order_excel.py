@@ -218,6 +218,7 @@ def shipments_from_rows(rows: list[list[str]]) -> list[dict[str, Any]]:
         record = {name: _cell(cells, pos) for name, pos in index.items()}
         if not any(record.values()):
             continue
+        record["_excel_row"] = str(header_at + offset + 2)
         key = _group_key(record, offset)
         if key not in grouped:
             grouped[key] = []
@@ -240,7 +241,10 @@ def build_shipment(records: list[dict[str, str]]) -> dict[str, Any]:
     phone = first.get("수령자전화") or first.get("수령자전화2") or ""
     items = [_item_from_row(row) for row in records]
     items = [item for item in items if item["product_name"]]
+    weight = sum(_grams(row.get("중량", "")) for row in records)
     missing = _missing_fields(address, phone, items)
+    if weight > 0:
+        missing = [name for name in missing if name != "총중량(g)"]
     return {
         "bundle_no": first.get("합포번호", ""),
         "management_no": _management_no(records),
@@ -253,11 +257,12 @@ def build_shipment(records: list[dict[str, str]]) -> dict[str, Any]:
         "receiveaddr2": address["addr2"],
         "receiveaddr3": address["addr3"],
         "notes": first.get("메모", ""),
-        "totweight": 0,
+        "totweight": weight,
         "boxlength": 0,
         "boxwidth": 0,
         "boxheight": 0,
         "items": items,
+        "excel_rows": _excel_rows(records),
         "missing": missing,
         "address_english": "",
     }
@@ -342,6 +347,17 @@ def _cell(cells: list[str], pos: int) -> str:
     return cells[pos].strip()
 
 
+def _excel_rows(records: list[dict[str, str]]) -> list[int]:
+    found: list[int] = []
+    for row in records:
+        raw = str(row.get("_excel_row") or "").strip()
+        if raw.isdigit():
+            number = int(raw)
+            if number not in found:
+                found.append(number)
+    return found
+
+
 def _management_no(records: list[dict[str, str]]) -> str:
     seen: list[str] = []
     for row in records:
@@ -380,9 +396,37 @@ def _item_from_row(row: dict[str, str]) -> dict[str, Any]:
         "name_en": "",
         "quantity": quantity,
         "unit_price_usd": 0,
+        "payment_krw": _payment_krw(row.get("구매자결제금액", "")),
         "hs_code": "",
         "origin_country": _origin_code(row.get("원산지", "")),
     }
+
+
+def _number(raw: str) -> float:
+    text = (raw or "").strip().replace(",", "").replace("원", "").replace("₩", "")
+    if not text:
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _grams(raw: str) -> int:
+    """30 미만은 kg, 30 이상은 g로 본다."""
+    number = _number(raw)
+    if number <= 0:
+        return 0
+    if number < 30:
+        return int(round(number * 1000))
+    return int(round(number))
+
+
+def _payment_krw(raw: str) -> int:
+    number = _number(raw)
+    if number <= 0:
+        return 0
+    return int(round(number))
 
 
 def _origin_code(raw: str) -> str:
@@ -535,6 +579,8 @@ def _refresh_missing(shipment: dict[str, Any]) -> None:
         str(shipment.get("receivetelno") or ""),
         list(shipment.get("items") or []),
     )
+    if int(shipment.get("totweight") or 0) > 0:
+        shipment["missing"] = [name for name in shipment["missing"] if name != "총중량(g)"]
 
 
 def englishize_uploaded_addresses(shipments: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -134,7 +134,7 @@ export default function PayrollLedgerPage() {
 
   async function create(replace: boolean) {
     if (replace) {
-      const ok = await ask('이 달 급여대장을 현재 근로계약 급여로 다시 만듭니다.\n이미 만든 내용은 바뀝니다.\n진행할까요?');
+      const ok = await ask('이 달 급여대장을 전월 급여대장 기준으로 다시 만듭니다.\n국민연금과 소득세는 전월 금액을 유지하고, 이미 저장한 이달 변동은 바뀝니다.\n진행할까요?');
       if (!ok) return;
     }
     const token = localStorage.getItem('token') || '';
@@ -154,7 +154,7 @@ export default function PayrollLedgerPage() {
     const data = await res.json();
     showLedger(data);
     if (data.existed) setSuccess('이미 만든 급여대장을 그대로 보여 줍니다. 이달 변동을 저장한 뒤 노무사 전달용 엑셀을 받으면 됩니다.');
-    else if (data.from_previous) setSuccess(`${year}년 ${month}월 급여대장을 전월 인원과 근로계약 변동으로 만들었습니다. 이달 변동을 저장한 뒤 노무사 전달용 엑셀을 받으세요.`);
+    else if (data.from_previous) setSuccess(`${year}년 ${month}월 급여대장을 전월 급여대장 기준으로 만들었습니다. 국민연금과 소득세는 전월 금액을 유지합니다. 이달 변동을 저장한 뒤 노무사 전달용 엑셀을 받으세요.`);
     else setSuccess(`${year}년 ${month}월 급여대장을 근로계약 급여로 만들었습니다. 이달 변동을 저장한 뒤 노무사 전달용 엑셀을 받으세요.`);
   }
 
@@ -351,7 +351,7 @@ export default function PayrollLedgerPage() {
           <Button type="button" variant="secondary" disabled={busy || !ledger} onClick={releaseSlips}>
             {ledger?.released_at ? '명세서 다시 제공' : '근로자에게 명세서 제공'}
           </Button>
-          <Button type="button" variant="secondary" disabled={busy || !ledger} onClick={() => create(true)}>계약에서 다시 만들기</Button>
+          <Button type="button" variant="secondary" disabled={busy || !ledger} onClick={() => create(true)}>전월 기준으로 다시 만들기</Button>
         </div>
       </Card>
       {loading ? <Loading text="불러오는 중..." /> : !ledger ? (

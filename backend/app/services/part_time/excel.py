@@ -1,118 +1,105 @@
-"""노무사 전달 잡급대장. 주신 잡급대장 시트만 채우고 급여명세서 탭은 넣지 않는다."""
+"""노무사에게 넘기는 알바 근무. 이름, 주민번호, 근무일, 시간, 시급, 총지급액만 적는다."""
 from __future__ import annotations
 
-import calendar
-from datetime import date
 from io import BytesIO
-from pathlib import Path
 
-from openpyxl import load_workbook
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
-_TEMPLATE = Path(__file__).resolve().parents[2] / "assets" / "part_time_wage_ledger_template.xlsx"
-_SHEET = "잡급대장1~10"
-_SLOTS = 20
-_FIRST_ROW = 6
-_JOB_CODE = 28
+_HEADERS = ("이름", "주민번호", "근무일", "근무시간", "주휴시간", "시급", "총지급액")
+_THIN = Border(
+    left=Side(style="thin", color="D0D5DD"),
+    right=Side(style="thin", color="D0D5DD"),
+    top=Side(style="thin", color="D0D5DD"),
+    bottom=Side(style="thin", color="D0D5DD"),
+)
+_FONT = Font(name="맑은 고딕", size=10)
+_BOLD = Font(name="맑은 고딕", size=10, bold=True)
+_TITLE = Font(name="맑은 고딕", size=14, bold=True)
+_HEAD = PatternFill("solid", fgColor="F3F4F6")
 
 
-def _number(value) -> float | int:
+def _hours(value) -> float | int:
     number = float(value or 0)
     if abs(number - round(number)) < 1e-9:
         return int(round(number))
     return round(number, 2)
 
 
-def _won(value) -> int | None:
-    amount = int(value or 0)
-    return amount or None
+def _won(value) -> int:
+    return int(round(float(value or 0)))
 
 
-def _set_plain(cell, value) -> None:
-    if isinstance(cell.value, str) and cell.value.startswith("="):
-        return
-    cell.value = value
-
-
-def _clear_slot(ws, row: int) -> None:
-    _set_plain(ws.cell(row, 2), None)
-    _set_plain(ws.cell(row, 3), None)
-    for col in range(5, 20):
-        _set_plain(ws.cell(row, col), None)
-    for col in range(5, 21):
-        _set_plain(ws.cell(row + 1, col), None)
-    for coord in ((row, 24), (row, 25), (row, 26), (row, 27), (row, 34), (row, 40), (row + 1, 31), (row + 1, 32), (row + 1, 34)):
-        _set_plain(ws.cell(*coord), None)
-
-
-def _ensure_formulas(ws, row: int) -> None:
-    nxt = row + 1
-    ws.cell(row, 21).value = f"=SUM(E{row}:T{nxt})"
-    ws.cell(row, 23).value = f"=AL{row}"
-    ws.cell(row, 28).value = f"=X{row}+Y{row}+Z{row}+AA{row}"
-    ws.cell(row, 29).value = f"=W{row}-AB{row}"
-    ws.cell(row, 38).value = f"=(AH{row}+AH{nxt})*AF{nxt}"
-    ws.cell(row, 39).value = f"=ROUNDDOWN(W{row}*1,-3)"
-    labels = {
-        (row, 30): "직종코드",
-        (row, 31): _JOB_CODE,
-        (row, 32): "시급",
-        (row, 33): "기본근무시간",
-        (nxt, 30): "근무시간",
-        (nxt, 33): "주휴시간",
-    }
-    for (label_row, col), text in labels.items():
-        cell = ws.cell(label_row, col)
-        if cell.value in (None, ""):
-            cell.value = text
-
-
-def _fill_slot(ws, row: int, person: dict) -> None:
-    _clear_slot(ws, row)
-    _ensure_formulas(ws, row)
-    ws.cell(row, 2).value = person.get("name") or ""
-    ws.cell(row, 3).value = person.get("resident_id") or ""
+def _work_days(person: dict, month: int) -> str:
     hours_by_day = person.get("hours_by_day") or {}
-    for day, hours in hours_by_day.items():
-        if _number(hours) <= 0:
-            continue
-        day_no = int(day)
-        if day_no < 1 or day_no > 31:
-            continue
-        if day_no <= 15:
-            ws.cell(row, 4 + day_no).value = 1
-        else:
-            ws.cell(row + 1, 4 + day_no - 15).value = 1
-    basic = _number(person.get("basic_hours"))
-    holiday = _number(person.get("weekly_holiday_hours"))
-    days = sum(1 for hours in hours_by_day.values() if _number(hours) > 0)
-    ws.cell(row, 34).value = basic
-    ws.cell(row + 1, 34).value = holiday
-    ws.cell(row + 1, 32).value = int(person.get("hourly_wage") or 0)
-    if days:
-        ws.cell(row + 1, 31).value = _number(float(person.get("basic_hours") or 0) / days)
-    ws.cell(row, 24).value = _won(person.get("pension"))
-    ws.cell(row, 25).value = _won(person.get("employment_insurance"))
-    ws.cell(row, 26).value = _won(person.get("health"))
-    ws.cell(row, 27).value = _won(person.get("care"))
+    days = sorted(int(day) for day, hours in hours_by_day.items() if float(hours or 0) > 0)
+    if not days:
+        found = set()
+        for line in person.get("lines") or []:
+            text = str(line.get("work_date") or "")
+            if len(text) >= 10 and float(line.get("hours") or 0) > 0:
+                found.add(int(text[8:10]))
+        days = sorted(found)
+    return ", ".join(f"{month}/{day}" for day in days)
 
 
 def render_part_time_xlsx(year: int, month: int, company: dict, people: list[dict]) -> bytes:
-    book = load_workbook(_TEMPLATE)
-    if "일용직급여명세서1" in book.sheetnames:
-        del book["일용직급여명세서1"]
-    sheet = book[_SHEET]
-    sheet["C1"] = (company or {}).get("company_name") or "틸리언"
-    sheet["D1"] = date(year, month, 1)
-    last = calendar.monthrange(year, month)[1]
-    sheet["W2"] = f"{year}.{month:02d}.01~{year}.{month:02d}.{last:02d}"
-    chosen = list(people or [])[:_SLOTS]
-    for index in range(_SLOTS):
-        row = _FIRST_ROW + index * 2
-        if index < len(chosen):
-            _fill_slot(sheet, row, chosen[index])
-            sheet.cell(row, 1).value = index + 1
-        else:
-            _clear_slot(sheet, row)
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "알바근무"
+    company_name = (company or {}).get("company_name") or "틸리언"
+    sheet["A1"] = f"{company_name} {year}년 {month}월 알바 근무시간"
+    sheet["A1"].font = _TITLE
+    sheet.merge_cells("A1:G1")
+    sheet.row_dimensions[1].height = 24
+
+    for col, header in enumerate(_HEADERS, start=1):
+        cell = sheet.cell(2, col, header)
+        cell.font = _BOLD
+        cell.fill = _HEAD
+        cell.border = _THIN
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for index, person in enumerate(people or []):
+        row = 3 + index
+        basic = _hours(person.get("basic_hours"))
+        holiday = _hours(person.get("weekly_holiday_hours"))
+        wage = _won(person.get("hourly_wage"))
+        total = person.get("total_pay")
+        if total is None:
+            total = _won(float(basic) * wage + float(holiday) * wage)
+        values = [
+            person.get("name") or "",
+            person.get("resident_id") or "",
+            _work_days(person, month),
+            basic,
+            holiday,
+            wage,
+            _won(total),
+        ]
+        for col, value in enumerate(values, start=1):
+            cell = sheet.cell(row, col, value)
+            cell.font = _FONT
+            cell.border = _THIN
+            cell.alignment = Alignment(horizontal="center" if col > 1 else "left", vertical="center", wrap_text=True)
+        sheet.cell(row, 2).number_format = "@"
+        sheet.cell(row, 6).number_format = "#,##0"
+        sheet.cell(row, 7).number_format = "#,##0"
+
+    widths = (14, 18, 28, 12, 12, 12, 14)
+    for col, width in enumerate(widths, start=1):
+        sheet.column_dimensions[get_column_letter(col)].width = width
+    sheet.auto_filter.ref = f"A2:G{max(2, 2 + len(people or []))}"
+    sheet.freeze_panes = "A3"
+    sheet.page_setup.orientation = "landscape"
+    sheet.page_setup.fitToPage = True
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 0
+    sheet.sheet_properties.pageSetUpPr.fitToPage = True
+    sheet.print_title_rows = "1:2"
+    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+    sheet.oddHeader.left.text = f"{company_name} {year}년 {month}월 알바 근무시간"
     buffer = BytesIO()
     book.save(buffer)
     return buffer.getvalue()

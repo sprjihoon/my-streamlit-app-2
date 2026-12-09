@@ -7,7 +7,7 @@ import { Loading } from '@/components/Loading';
 import PageHeader from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { DEFAULT_START, dateFromPointTarget, dropWorkerOntoDate, shiftTimes, workersAvailableOnDate } from './calendar-actions';
-import { API, CalendarData, DayEntry, Worker, apiError, canManagePartTime, downloadPartTimeExcel, hoursText, won } from './model';
+import { API, CalendarData, DayEntry, Worker, apiError, canManagePartTime, downloadPartTimeExcel, downloadPartTimeWageLedger, hoursText, won } from './model';
 
 const WEEKDAYS = ['월', '화', '수', '목', '금', '토', '일'];
 
@@ -461,7 +461,7 @@ export default function PartTimePage() {
       </Card>
 
       <Card title="근무 달력">
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.75rem' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
           <Button type="button" variant="secondary" onClick={() => shiftMonth(-1)}>이전 달</Button>
           <strong>{year}년 {month}월</strong>
           <Button type="button" variant="secondary" onClick={() => shiftMonth(1)}>다음 달</Button>
@@ -474,10 +474,20 @@ export default function PartTimePage() {
               setError(caught instanceof Error ? caught.message : '엑셀을 받지 못했습니다.');
             }
             setBusy(false);
-          }}>노무사 전달용 엑셀</Button>
+          }}>노무사 근무시간</Button>
+          <Button type="button" variant="secondary" disabled={busy} onClick={async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              await downloadPartTimeWageLedger(year, month);
+            } catch (caught) {
+              setError(caught instanceof Error ? caught.message : '엑셀을 받지 못했습니다.');
+            }
+            setBusy(false);
+          }}>노무사 잡급대장</Button>
         </div>
         <p style={{ margin: '0 0 0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>
-          날짜를 누르면 그 날 알바를 추가합니다. 등록된 알바 이름을 끌어다 놓아도 됩니다. 이미 들어간 이름을 누르면 시간을 고치거나 뺄 수 있습니다. 세금은 근무 기간과 한 주 시간으로 계산합니다.
+          날짜를 누르면 그 날 알바를 추가합니다. 등록된 알바 이름을 끌어다 놓아도 됩니다. 이미 들어간 이름을 누르면 시간을 고치거나 뺄 수 있습니다. 세금은 근무 기간과 한 주 시간으로 계산합니다. 근무시간 엑셀은 이름, 주민번호, 근무일, 근무시간, 주휴시간, 시급, 총지급액만 담습니다. 잡급대장은 날짜칸에 근무를 표시하는 기존 양식입니다.
         </p>
         {loading || !calendar ? <Loading text="불러오는 중..." /> : (
           <div style={{ border: '1px solid #dee2e6', borderRadius: 8, overflow: 'hidden' }}>

@@ -31,6 +31,7 @@ import {
   searchOverseasItemCategories,
   type OverseasDutyQuote,
   type OverseasExcelGroup,
+  type OverseasExcelItem,
   type OverseasInvoiceItem,
   type OverseasQuotePart,
   type OverseasSavedAddress,
@@ -196,7 +197,18 @@ type ExcelBatch = {
   boxwidth: number;
   boxheight: number;
   unitPrice: number;
+  krwPerUsd: number;
 };
+
+function excelUnitUsd(item: OverseasExcelItem, batch: ExcelBatch) {
+  const krw = Number(item.payment_krw || 0);
+  const qty = item.quantity || 1;
+  if (krw > 0 && batch.krwPerUsd > 0) {
+    const usd = Math.round((krw / qty / batch.krwPerUsd) * 100) / 100;
+    return usd > 0 ? usd : 0.01;
+  }
+  return item.unit_price_usd || batch.unitPrice;
+}
 
 function stampExcelGroup(group: OverseasExcelGroup, batch: ExcelBatch): OverseasExcelGroup {
   return {
@@ -210,18 +222,27 @@ function stampExcelGroup(group: OverseasExcelGroup, batch: ExcelBatch): Overseas
       name_en: batch.category.name_en,
       hs_code: batch.category.hs_code,
       origin_country: item.origin_country || 'KR',
-      unit_price_usd: item.unit_price_usd || batch.unitPrice,
+      unit_price_usd: excelUnitUsd(item, batch),
     })),
     missing: group.missing.filter((name) => !EXCEL_FILLED_GAPS.has(name)),
   };
 }
 
 function excelGroupLabel(group: OverseasExcelGroup) {
+  const rows = (group.excel_rows || []).join(', ');
   return [
-    group.bundle_no ? `합포 ${group.bundle_no}` : '',
+    rows ? `${rows}행` : '',
+    group.bundle_no ? `합포 ${group.bundle_no}` : '합포 없음',
     group.management_no ? `관리 ${group.management_no}` : '',
     group.receivename || '수취인 없음',
   ].filter(Boolean).join(' · ');
+}
+
+function excelConfirmLine(group: OverseasExcelGroup, batch: ExcelBatch) {
+  const weight = group.totweight || batch.totweight;
+  const prices = group.items.map((item) => item.unit_price_usd).filter((price) => price > 0);
+  const price = prices.length ? prices.map((value) => `USD ${value}`).join(', ') : `USD ${batch.unitPrice}`;
+  return `${excelGroupLabel(group)} · ${weight}g · ${price}`;
 }
 
 const GMAPS_KEY = googleMapsApiKey();
@@ -263,6 +284,7 @@ export default function OverseasShippingPage() {
   const [savedHs, setSavedHs] = useState<ItemCategory[]>([]);
   const [form, setForm] = useState<OverseasShippingPayload>(emptyForm());
   const [excelGroups, setExcelGroups] = useState<OverseasExcelGroup[]>([]);
+  const [excelFailures, setExcelFailures] = useState<string[]>([]);
   const [excelName, setExcelName] = useState('');
   const [excelLoading, setExcelLoading] = useState(false);
   const [excelHsOpen, setExcelHsOpen] = useState(false);
@@ -274,6 +296,7 @@ export default function OverseasShippingPage() {
     boxwidth: '25',
     boxheight: '15',
     unitPrice: '20',
+    krwPerUsd: '1400',
   });
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const excelBatchRef = useRef<ExcelBatch | null>(null);
@@ -1050,6 +1073,7 @@ export default function OverseasShippingPage() {
       boxwidth: String(form.boxwidth || 25),
       boxheight: String(form.boxheight || 15),
       unitPrice: String(form.items.find((item) => item.unit_price_usd > 0)?.unit_price_usd || 20),
+      krwPerUsd: excelParcel.krwPerUsd || '1400',
     });
     setExcelHsOpen(true);
   }
@@ -1061,15 +1085,16 @@ export default function OverseasShippingPage() {
     const boxwidth = Math.round(Number(excelParcel.boxwidth));
     const boxheight = Math.round(Number(excelParcel.boxheight));
     const unitPrice = Number(excelParcel.unitPrice);
+    const krwPerUsd = Number(excelParcel.krwPerUsd);
     if (!category?.hs_code) {
       setError('HS코드를 선택하세요.');
       return;
     }
-    if (!totweight || totweight < 1 || !boxlength || !boxwidth || !boxheight || !unitPrice || unitPrice <= 0) {
-      setError('무게, 박스 크기, 단가를 입력하세요. 이 값으로 합포마다 접수합니다.');
+    if (!totweight || totweight < 1 || !boxlength || !boxwidth || !boxheight || !unitPrice || unitPrice <= 0 || !krwPerUsd || krwPerUsd <= 0) {
+      setError('무게, 박스 크기, 단가, 환율을 입력하세요.');
       return;
     }
-    excelBatchRef.current = { category, totweight, boxlength, boxwidth, boxheight, unitPrice };
+    excelBatchRef.current = { category, totweight, boxlength, boxwidth, boxheight, unitPrice, krwPerUsd };
     setError(null);
     setExcelHsOpen(false);
     excelInputRef.current?.click();
@@ -1079,7 +1104,7 @@ export default function OverseasShippingPage() {
     return {
       ...form,
       test_mode: Boolean(isAdmin && form.test_mode),
-      countrycd: group.countrycd || form.countrycd,
+      countrycd: group.countrycd,
       receivename: group.receivename,
       receivetelno: group.receivetelno,
       receivemail: group.receivemail || '',
@@ -1092,13 +1117,15 @@ export default function OverseasShippingPage() {
       boxlength: batch.boxlength,
       boxwidth: batch.boxwidth,
       boxheight: batch.boxheight,
+      bundle_no: group.bundle_no || '',
+      management_no: group.management_no || '',
       save_address: false,
       save_sender: false,
       items: group.items.map((item) => ({
         product_name: item.product_name,
         name_en: batch.category.name_en,
         quantity: item.quantity || 1,
-        unit_price_usd: item.unit_price_usd || batch.unitPrice,
+        unit_price_usd: excelUnitUsd(item, batch),
         hs_code: batch.category.hs_code,
         origin_country: item.origin_country || 'KR',
       })),
@@ -1106,14 +1133,25 @@ export default function OverseasShippingPage() {
   }
 
   async function submitExcelGroups(groups: OverseasExcelGroup[], batch: ExcelBatch) {
-    const names = groups.slice(0, 8).map((group) => excelGroupLabel(group)).join('\n');
-    const more = groups.length > 8 ? `\n외 ${groups.length - 8}건` : '';
+    const ready = groups.filter((group) => group.countrycd);
+    const skipped = groups.filter((group) => !group.countrycd);
+    if (!ready.length) {
+      setExcelFailures(skipped.map((group) => `${excelGroupLabel(group)}: 국가를 읽지 못했습니다.`));
+      setError(null);
+      if (groups[0]) applyExcelGroup(groups[0], true);
+      return;
+    }
+    const names = ready.slice(0, 8).map((group) => excelConfirmLine(group, batch)).join('\n');
+    const more = ready.length > 8 ? `\n외 ${ready.length - 8}건` : '';
+    const skippedLine = skipped.length
+      ? `\n접수하지 않는 행:\n${skipped.map((group) => excelGroupLabel(group)).join('\n')}`
+      : '';
     const mode = liveReady && !(isAdmin && form.test_mode) ? '실접수' : '테스트 접수';
     const ok = window.confirm(
-      `${groups.length}건을 우체국에 ${mode} 합니다.\n\n` +
+      `${ready.length}건을 우체국에 ${mode} 합니다.${skippedLine}\n\n` +
         `HS: ${batch.category.name_ko} (${batch.category.hs_code})\n` +
-        `무게 ${batch.totweight}g · 박스 ${batch.boxlength}×${batch.boxwidth}×${batch.boxheight}cm · 단가 USD ${batch.unitPrice}\n` +
-        `엑셀에 중량이 없으면 이 무게와 박스를 모든 합포에 씁니다.\n\n${names}${more}`,
+        `박스 ${batch.boxlength}×${batch.boxwidth}×${batch.boxheight}cm · 환율 1달러 ${batch.krwPerUsd}원\n` +
+        `엑셀 중량과 원화 결제금액이 있으면 그 값을 쓰고, 없으면 창의 무게와 단가를 씁니다.\n\n${names}${more}`,
     );
     if (!ok) {
       if (groups[0]) applyExcelGroup(groups[0], true);
@@ -1121,34 +1159,35 @@ export default function OverseasShippingPage() {
       return;
     }
     setSaving(true);
-    const lines: string[] = [];
+    const failures: string[] = skipped.map((group) => `${excelGroupLabel(group)}: 국가를 읽지 못했습니다.`);
+    const accepted: string[] = [];
     let done = 0;
     let lastId: number | null = null;
-    for (const group of groups) {
+    for (const group of ready) {
       const label = excelGroupLabel(group);
       if (!group.items.length) {
-        lines.push(`${label}: 품목이 없습니다.`);
+        failures.push(`${label}: 품목이 없습니다.`);
         continue;
       }
       try {
         const result = await createOverseasShipping(token, payloadFromExcel(group, batch));
         if (result.duplicate_guard) {
-          lines.push(`${label}: 같은 내용이 있어 건너뜀${result.tracking_no ? ` (${result.tracking_no})` : ''}`);
+          failures.push(`${label}: 같은 내용이 있어 건너뜀${result.tracking_no ? ` (${result.tracking_no})` : ''}`);
         } else {
           done += 1;
           lastId = result.id;
-          lines.push(`${label}: ${result.tracking_no || result.order_no}`);
+          accepted.push(`${label}: ${result.tracking_no || result.order_no}`);
         }
       } catch (err) {
-        lines.push(`${label}: ${parseApiError(err)}`);
+        failures.push(`${label}: ${parseApiError(err)}`);
       }
     }
     setSaving(false);
     setPrintId(done === 1 ? lastId : null);
-    const summary = `${done}/${groups.length}건 접수했습니다. ${lines.join(' · ')}`;
+    setExcelFailures(failures);
     if (groups[0]) applyExcelGroup(groups[0], true);
-    if (done === 0) setError(summary);
-    else setSuccess(summary);
+    if (done > 0) setSuccess(`${done}/${ready.length}건 접수했습니다. ${accepted.join(' · ')}`);
+    if (!done && !failures.length) setError('접수할 합포가 없습니다.');
   }
 
   async function handleExcelFile(file: File | null) {
@@ -1157,6 +1196,7 @@ export default function OverseasShippingPage() {
     setExcelLoading(true);
     setError(null);
     setSuccess(null);
+    setExcelFailures([]);
     try {
       const res = await importOverseasExcel(token, file);
       const groups = res.groups || [];
@@ -1370,7 +1410,7 @@ export default function OverseasShippingPage() {
                 </button>
               ))}
             </div>
-            <div className="tw-mt-4 tw-grid tw-grid-cols-2 tw-gap-3 sm:tw-grid-cols-5">
+            <div className="tw-mt-4 tw-grid tw-grid-cols-2 tw-gap-3 sm:tw-grid-cols-3">
               <label className="tw-text-sm">
                 무게(g)
                 <input className="ui-control" inputMode="numeric" value={excelParcel.totweight} onChange={(e) => setExcelParcel((prev) => ({ ...prev, totweight: e.target.value }))} />
@@ -1391,9 +1431,13 @@ export default function OverseasShippingPage() {
                 단가 USD
                 <input className="ui-control" inputMode="decimal" value={excelParcel.unitPrice} onChange={(e) => setExcelParcel((prev) => ({ ...prev, unitPrice: e.target.value }))} />
               </label>
+              <label className="tw-text-sm">
+                환율(원/달러)
+                <input className="ui-control" inputMode="decimal" value={excelParcel.krwPerUsd} onChange={(e) => setExcelParcel((prev) => ({ ...prev, krwPerUsd: e.target.value }))} />
+              </label>
             </div>
             <p className="tw-mb-0 tw-mt-2 tw-text-sm tw-text-neutral-600">
-              엑셀에 무게와 박스가 없으면 이 값을 모든 합포에 같이 씁니다.
+              엑셀 중량과 원화 결제금액이 있으면 그 값을 씁니다. 비어 있으면 이 무게와 단가를 쓰고, 박스는 모든 합포에 같이 씁니다.
             </p>
             <div className="tw-mt-4 tw-flex tw-justify-end tw-gap-2">
               <button type="button" className="btn btn-secondary" onClick={() => setExcelHsOpen(false)}>취소</button>
@@ -1405,6 +1449,18 @@ export default function OverseasShippingPage() {
       {chinaGuideOpen && <ChinaAddressGuideDialog onClose={() => setChinaGuideOpen(false)} />}
       {yesNoDialog}
       {error && <Alert type="error">{error}</Alert>}
+      {excelFailures.length > 0 && (
+        <Alert type="error">
+          <div>
+            <p className="tw-m-0 tw-font-semibold">접수가 안 된 행</p>
+            <ul className="tw-mb-0 tw-mt-2 tw-list-disc tw-pl-5">
+              {excelFailures.map((line, index) => (
+                <li key={`${line}-${index}`}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        </Alert>
+      )}
       {success && <Alert type="success">{success}</Alert>}
       {printId && (
         <p className="tw-mt-0 tw-mx-0 tw-mb-[1rem]">

@@ -11,6 +11,7 @@ export interface OverseasInvoiceItem {
   unit_price_usd: number;
   hs_code?: string;
   origin_country?: string;
+  payment_krw?: number;
 }
 
 export interface OverseasShippingPayload {
@@ -37,6 +38,8 @@ export interface OverseasShippingPayload {
   boxheight: number;
   items: OverseasInvoiceItem[];
   notes: string;
+  bundle_no?: string;
+  management_no?: string;
   confirm?: boolean;
   test_mode?: boolean;
   force_duplicate?: boolean;
@@ -259,6 +262,7 @@ export interface OverseasExcelItem {
   name_en: string;
   quantity: number;
   unit_price_usd: number;
+  payment_krw?: number;
   hs_code: string;
   origin_country: string;
 }
@@ -280,6 +284,7 @@ export interface OverseasExcelGroup {
   boxwidth: number;
   boxheight: number;
   items: OverseasExcelItem[];
+  excel_rows?: number[];
   missing: string[];
   address_english?: '' | 'google' | 'romanized';
 }

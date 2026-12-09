@@ -322,6 +322,9 @@ def test_month_changes_are_saved_and_filled_in_the_official_workbook(isolated_ru
     changed = next(line for line in saved.json()["lines"] if line["employee_name"] == "장성령")
     assert changed["overtime_hours"] == 10
     assert changed["annual_leave_pay"] == 50000
+    assert changed["pension"] == 136750
+    assert changed["income_tax"] == 30000
+    assert changed["health"] == 104770
     sheet = client.get("/payroll-ledgers/2026/11/xlsx", params={"token": "admin-tok"})
     assert sheet.status_code == 200
     book = load_workbook(BytesIO(sheet.content))
@@ -342,3 +345,98 @@ def test_month_changes_are_saved_and_filled_in_the_official_workbook(isolated_ru
     brought_back = client.get("/payroll-ledgers/2026/11/xlsx", params={"token": "admin-tok"})
     restored_book = load_workbook(BytesIO(brought_back.content))
     assert "단시간 김민정" in restored_book.sheetnames
+
+
+def test_november_keeps_consultant_amounts_instead_of_contract_tax(isolated_runtime):
+    import sqlite3
+
+    from backend.app.services.payroll_ledger.october_2026 import october_2026_lines
+
+    _prepare(isolated_runtime["db"])
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute(
+            """
+            INSERT INTO users (username, password_hash, nickname, is_admin, department, position, join_date)
+            VALUES ('jang', 'x', '장성령', 0, '패션팀', '팀장', '2024-01-02'),
+                   ('myeong', 'x', '장명찬', 0, '뷰티팀', '팀장', '2023-12-01')
+            """
+        )
+        con.commit()
+        ids = {
+            row[0]: row[1]
+            for row in con.execute("SELECT nickname, user_id FROM users WHERE username IN ('jang', 'myeong')")
+        }
+    client = TestClient(app)
+    seeded = client.post("/payroll-ledgers", params={"token": "admin-tok"}, json={"year": 2026, "month": 10})
+    assert seeded.status_code == 200
+    jang = client.put(
+        f"/employment-contracts/users/{ids['장성령']}",
+        params={"token": "admin-tok"},
+        json=_sample(
+            employee_name="장성령",
+            job_title="패션총괄팀장",
+            hire_date="2024-01-02",
+            contract_start="2024-01-02",
+            contract_end="2027-01-01",
+            net_pay=2600000,
+            vehicle_allowance=0,
+            income_tax=70500,
+        ),
+    )
+    assert jang.status_code == 200
+    myeong = client.put(
+        f"/employment-contracts/users/{ids['장명찬']}",
+        params={"token": "admin-tok"},
+        json=_sample(
+            employee_name="장명찬",
+            job_title="뷰티총괄팀장",
+            hire_date="2023-12-01",
+            contract_start="2023-12-01",
+            contract_end="2024-11-30",
+            net_pay=2600000,
+            vehicle_allowance=0,
+            income_tax=70500,
+        ),
+    )
+    assert myeong.status_code == 200
+
+    created = client.post("/payroll-ledgers", params={"token": "admin-tok"}, json={"year": 2026, "month": 11})
+    assert created.status_code == 200
+    lines = created.json()["lines"]
+    assert [line["employee_name"] for line in lines] == [item["employee_name"] for item in october_2026_lines()]
+    by_name = {line["employee_name"]: line for line in lines}
+    official = {item["employee_name"]: item for item in october_2026_lines()}
+    for name, expected in official.items():
+        got = by_name[name]
+        assert got["pension"] == expected["pension"]
+        assert got["income_tax"] == expected["income_tax"]
+        assert got["health"] == expected["health"]
+        assert got["base_pay"] == expected["base_pay"]
+        assert got["gross_pay"] == expected["gross_pay"]
+        assert got["net_pay"] == expected["net_pay"]
+        assert got["hire_date"] == expected["hire_date"]
+        assert got["base_hours"] == expected["base_hours"]
+    assert by_name["장성령"]["hire_date"] == "2026-02-02"
+    assert by_name["장명찬"]["pension"] == 124070
+
+    dropped = client.put(
+        "/payroll-ledgers/2026/11/lines",
+        params={"token": "admin-tok"},
+        json={
+            "lines": [
+                {"seq": line["seq"], "keep": line["employee_name"] != "장명찬", "net_pay": line["net_pay"]}
+                for line in lines
+            ]
+        },
+    )
+    assert dropped.status_code == 200
+    assert "장명찬" not in [line["employee_name"] for line in dropped.json()["lines"]]
+    rebuilt = client.post(
+        "/payroll-ledgers",
+        params={"token": "admin-tok"},
+        json={"year": 2026, "month": 11, "replace": True},
+    )
+    assert rebuilt.status_code == 200
+    assert "장명찬" in [line["employee_name"] for line in rebuilt.json()["lines"]]
+    assert created.json()["totals"]["net_pay"] == 16400190
+    assert created.json()["totals"]["gross_pay"] == 18270640

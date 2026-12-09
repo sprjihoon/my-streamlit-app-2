@@ -6,7 +6,7 @@ import { Card } from '@/components/Card';
 import { Loading } from '@/components/Loading';
 import PageHeader from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
-import { API, apiError, canManagePartTime, downloadPartTimeExcel, downloadPartTimeSlipPdf, hoursText, won } from '../model';
+import { API, apiError, canManagePartTime, downloadPartTimeExcel, downloadPartTimeSlipPdf, downloadPartTimeWageLedger, hoursText, won } from '../model';
 import { PartTimeSlipPrint } from './slip-print';
 
 interface SlipLine {
@@ -152,8 +152,19 @@ export default function PartTimeSlipsPage() {
             } catch (caught) {
               setError(caught instanceof Error ? caught.message : '엑셀을 받지 못했습니다.');
             }
-          }}>노무사 전달용 엑셀</Button>
+          }}>노무사 근무시간</Button>
+          <Button type="button" variant="secondary" onClick={async () => {
+            setError(null);
+            try {
+              await downloadPartTimeWageLedger(year, month);
+            } catch (caught) {
+              setError(caught instanceof Error ? caught.message : '엑셀을 받지 못했습니다.');
+            }
+          }}>노무사 잡급대장</Button>
         </div>
+        <p style={{ margin: '0.75rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>
+          근무시간 엑셀은 이름, 주민번호, 근무일, 근무시간, 주휴시간, 시급, 총지급액만 담습니다. 총지급액은 근무수당과 주휴수당을 더한 금액입니다. 잡급대장은 날짜칸에 근무를 표시하는 기존 양식입니다.
+        </p>
       </Card>
       {loading ? <Loading text="불러오는 중..." /> : slips.length === 0 ? (
         <Card><p style={{ margin: 0, color: '#6b7280' }}>이 달에 근무 기록이 없습니다.</p></Card>

@@ -12,6 +12,7 @@ from backend.app.services.ems.order_excel import (
     englishize_uploaded_addresses,
     order_excel_template_bytes,
     parse_order_workbook,
+    shipments_from_rows,
 )
 
 SAMPLE = Path(r"c:\Users\one\Downloads\NAVER WORKS\해외배송 예시.xls")
@@ -90,7 +91,7 @@ def test_html_xls_fills_one_shipment_and_leaves_gaps():
     assert group["receiveaddr2"] == "Johor Bahru"
     assert group["receiveaddr3"] == "8, Jalan Ekoperniagaan 1/5, Taman Ekoperniagaan"
     assert group["notes"] == "말레이시아 샘플"
-    assert group["totweight"] == 0
+    assert group["totweight"] == 1020
     assert group["boxlength"] == 0
     assert [item["product_name"] for item in group["items"]] == [
         "PDRN 틴티드 립 앰플 새틴",
@@ -100,13 +101,14 @@ def test_html_xls_fills_one_shipment_and_leaves_gaps():
     assert all(item["name_en"] == "" for item in group["items"])
     assert group["items"][0]["quantity"] == 1
     assert group["items"][0]["unit_price_usd"] == 0
+    assert group["items"][0]["payment_krw"] == 0
     assert group["items"][0]["hs_code"] == ""
     assert group["items"][0]["origin_country"] == "KR"
     assert group["items"][1]["origin_country"] == "KR"
     assert group["items"][2]["origin_country"] == ""
     missing = set(group["missing"])
     assert "이메일" in missing
-    assert "총중량(g)" in missing
+    assert "총중량(g)" not in missing
     assert "가로(cm)" in missing
     assert "단가 USD" in missing
     assert "HS 품목" in missing
@@ -114,6 +116,21 @@ def test_html_xls_fills_one_shipment_and_leaves_gaps():
     assert "원산지" in missing
     assert "국가" not in missing
     assert "우편번호" not in missing
+
+
+def test_excel_weight_sums_and_payment_stays_krw():
+    light = _malaysia_row("Serum", "국내", "0.5")
+    light[4] = "2"
+    light[5] = "28,000원"
+    heavy = _malaysia_row("Toner", "국내", "500")
+    heavy[5] = "0"
+    raw = _html_table([light, heavy])
+    group = parse_order_workbook(raw, filename="orders.xls")[0]
+    assert group["totweight"] == 1000
+    assert group["items"][0]["payment_krw"] == 28000
+    assert group["items"][0]["quantity"] == 2
+    assert group["items"][1]["payment_krw"] == 0
+    assert "총중량(g)" not in group["missing"]
 
 
 def test_management_number_stays_separate_from_bundle():
@@ -134,8 +151,17 @@ def test_management_number_stays_separate_from_bundle():
     assert [group["bundle_no"] for group in groups] == ["100001", "", ""]
     assert groups[0]["management_no"] == "M-1, M-2"
     assert [item["product_name"] for item in groups[0]["items"]] == ["Lip Tint", "Lip Gloss"]
+    assert groups[0]["excel_rows"] == [2, 3]
+    assert groups[1]["excel_rows"] == [4]
+    assert groups[2]["excel_rows"] == [5]
     assert {groups[1]["management_no"], groups[2]["management_no"]} == {"M-9", "M-8"}
     assert all(len(group["items"]) == 1 for group in groups[1:])
+
+
+def test_excel_row_number_counts_rows_above_the_header():
+    groups = shipments_from_rows([["안내"], HEADERS, _malaysia_row("Serum", "국내", "0")])
+    assert groups[0]["excel_rows"] == [3]
+    assert groups[0]["bundle_no"] == "854743"
 
 
 def test_two_bundle_numbers_stay_two_shipments():
@@ -194,6 +220,8 @@ def test_excel_template_downloads_and_parses_two_shipments(isolated_runtime):
     assert [group["bundle_no"] for group in groups] == ["100001", "100002"]
     assert groups[0]["management_no"] == "M-100001"
     assert groups[1]["management_no"] == "M-100002"
+    assert groups[0]["excel_rows"] == [2, 3]
+    assert groups[1]["excel_rows"] == [4]
     assert [item["product_name"] for item in groups[0]["items"]] == ["립틴트", "립글로스"]
     assert groups[0]["countrycd"] == "JP"
     assert groups[1]["countrycd"] == "MY"
@@ -330,7 +358,7 @@ def test_sample_workbook_is_one_shipment():
     assert all(item["quantity"] == 1 for item in group["items"])
     assert all(item["unit_price_usd"] == 0 for item in group["items"])
     assert all(not item["hs_code"] for item in group["items"])
-    assert group["totweight"] == 0
+    assert group["totweight"] == 3020
 
 
 def _seed(db_path, token="tok-excel"):

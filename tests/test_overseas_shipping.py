@@ -379,7 +379,7 @@ def test_romanization_follows_destination_country():
 
 
 def test_label_prints_original_name_beside_country_romanization(isolated_runtime):
-    """우체국 접수 이름은 도착국 발음 영문이고, 출력서류만 원문을 옆에 붙인다."""
+    """우체국 접수 이름은 도착국 발음 영문이고, 출력서류는 그 뒤에 원문을 괄호로 붙인다."""
     token = _seed_user(isolated_runtime["db"])
     original = "山田太郎"
     roman = _fold_epost_text(original, countrycd="JP")[0]
@@ -390,7 +390,7 @@ def test_label_prints_original_name_beside_country_romanization(isolated_runtime
     mandarin = _fold_epost_text(original, countrycd="CN")[0]
     assert mandarin != roman and mandarin.isascii()
     assert printed_recipient_name("홍길동", "홍길동") == "홍길동"
-    assert printed_recipient_name(original, roman) == f"{original} {roman}"
+    assert printed_recipient_name(original, roman) == f"{roman} ({original})"
 
     validated = validate_apply_input(_req(
         receivename=original,
@@ -412,12 +412,12 @@ def test_label_prints_original_name_beside_country_romanization(isolated_runtime
     ), token)
     assert get_overseas(created["id"], token)["recipient_name"] == roman
     label = overseas_label(created["id"], token)["label"]
-    assert label["recipient"]["name"] == f"{original} {roman}"
+    assert label["recipient"]["name"] == f"{roman} ({original})"
     assert label["recipient"]["addr1"] == "Tokyouto"
 
     html = overseas_label(created["id"], token, format="html")
     text = html.body.decode("utf-8")
-    assert f"{original} {roman}" in text
+    assert f"{roman} ({original})" in text
     assert "Tokyouto" in text
 
     pdf = overseas_label(created["id"], token, format="pdf")
@@ -433,7 +433,7 @@ def test_label_prints_original_name_beside_country_romanization(isolated_runtime
     ), token)
     kana_label = overseas_label(kana_row["id"], token)["label"]
     assert get_overseas(kana_row["id"], token)["recipient_name"] == kana_roman
-    assert kana_label["recipient"]["name"] == f"{kana} {kana_roman}"
+    assert kana_label["recipient"]["name"] == f"{kana_roman} ({kana})"
 
 
 def test_preview_does_not_write(isolated_runtime):
@@ -537,6 +537,23 @@ def test_live_submit_ignores_same_day_test_receipt(isolated_runtime, monkeypatch
     assert different.get("duplicate_guard") is not True
     assert different["is_test"] is False
     assert different["tracking_no"] == "EG000111222KR"
+    assert len(list_overseas(token)["items"]) == 3
+
+
+def test_different_bundle_numbers_are_not_duplicates(isolated_runtime):
+    token = _seed_user(isolated_runtime["db"])
+    first = create_overseas(_req(confirm=True, bundle_no="100001", management_no="M-1"), token)
+    assert first.get("duplicate_guard") is not True
+    second = create_overseas(_req(confirm=True, bundle_no="100002", management_no="M-2"), token)
+    assert second.get("duplicate_guard") is not True
+    assert second["id"] != first["id"]
+    same = create_overseas(_req(confirm=True, bundle_no="100001", management_no="M-9"), token)
+    assert same.get("duplicate_guard") is True
+    assert same["id"] == first["id"]
+    managed = create_overseas(_req(confirm=True, bundle_no="", management_no="M-8"), token)
+    assert managed.get("duplicate_guard") is not True
+    managed_again = create_overseas(_req(confirm=True, bundle_no="", management_no="M-8"), token)
+    assert managed_again.get("duplicate_guard") is True
     assert len(list_overseas(token)["items"]) == 3
 
 

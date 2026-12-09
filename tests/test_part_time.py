@@ -156,27 +156,38 @@ def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance
     from io import BytesIO
     from openpyxl import load_workbook
     book = load_workbook(BytesIO(sheet.content))
-    assert book.sheetnames == ["잡급대장1~10"]
-    hours = book["잡급대장1~10"]
-    names = [
-        hours.cell(row, col).value
-        for row in range(1, (hours.max_row or 1) + 1)
+    assert book.sheetnames == ["알바근무"]
+    hours = book["알바근무"]
+    assert [hours.cell(2, col).value for col in range(1, 8)] == ["이름", "주민번호", "근무일", "근무시간", "주휴시간", "시급", "총지급액"]
+    assert "틸리언" in str(hours["A1"].value)
+    assert hours["A3"].value == "일용알바"
+    assert hours["B3"].value == "900101-1234567"
+    assert hours["C3"].value == "11/2, 11/3"
+    assert hours["D3"].value == 15
+    assert hours["E3"].value == 3
+    assert hours["F3"].value == 10320
+    assert hours["G3"].value == 185760
+    names = [hours.cell(row, 1).value for row in range(3, (hours.max_row or 2) + 1)]
+    assert "장기알바" not in names
+    ledger = client.get("/part-time/wage-ledger", params={"token": "admin-tok", "year": 2026, "month": 11})
+    assert ledger.status_code == 200
+    ledger_book = load_workbook(BytesIO(ledger.content))
+    assert ledger_book.sheetnames == ["잡급대장1~10"]
+    wage = ledger_book["잡급대장1~10"]
+    assert wage["C1"].value == "틸리언"
+    assert wage["B6"].value == "일용알바"
+    assert wage["F6"].value == 1
+    assert wage["G6"].value == 1
+    assert wage["AH6"].value == 15
+    assert wage["AH7"].value == 3
+    assert wage["AF7"].value == 10320
+    assert "잡  급  대  장" in str(wage["E1"].value)
+    ledger_names = [
+        wage.cell(row, col).value
+        for row in range(1, (wage.max_row or 1) + 1)
         for col in range(1, 16)
     ]
-    assert "일용알바" in names
-    assert "장기알바" not in names
-    assert hours["C1"].value == "틸리언"
-    assert hours["B6"].value == "일용알바"
-    assert hours["C6"].value == "900101-1234567"
-    assert hours["F6"].value == 1
-    assert hours["G6"].value == 1
-    assert hours["E6"].value is None
-    assert hours["AH6"].value == 15
-    assert hours["AH7"].value == 3
-    assert hours["AF7"].value == 10320
-    assert hours["AE7"].value == 7.5
-    assert hours["AL6"].value == "=(AH6+AH7)*AF7"
-    assert "잡  급  대  장" in str(hours["E1"].value)
+    assert "장기알바" not in ledger_names
 
     hidden_excel = client.put(
         f"/part-time/workers/{daily_id}",
@@ -194,7 +205,7 @@ def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance
     assert kept_slip["net_pay"] == 153410
     sheet = client.get("/part-time/xlsx", params={"token": "admin-tok", "year": 2026, "month": 11})
     book = load_workbook(BytesIO(sheet.content))
-    hours = book["잡급대장1~10"]
+    hours = book["알바근무"]
     names = [
         hours.cell(row, col).value
         for row in range(1, (hours.max_row or 1) + 1)
@@ -345,9 +356,8 @@ def test_reported_worker_gets_weekly_holiday_and_unreported_does_not(isolated_ru
     from io import BytesIO
     from openpyxl import load_workbook
     book = load_workbook(BytesIO(sheet.content))
-    assert book.sheetnames == ["잡급대장1~10"]
-    hours = book["잡급대장1~10"]
-    assert "잡  급  대  장" in str(hours["E1"].value)
+    assert book.sheetnames == ["알바근무"]
+    hours = book["알바근무"]
     names = [
         hours.cell(row, col).value
         for row in range(1, (hours.max_row or 1) + 1)
@@ -364,11 +374,14 @@ def test_reported_worker_gets_weekly_holiday_and_unreported_does_not(isolated_ru
     assert left.json()["active"] is False
     after_leave = client.get("/part-time/xlsx", params={"token": "admin-tok", "year": 2026, "month": 11})
     left_book = load_workbook(BytesIO(after_leave.content))
-    left_sheet = left_book["잡급대장1~10"]
-    assert left_sheet["B6"].value == "김알바"
-    assert left_sheet["F6"].value == 1
-    assert left_sheet["G6"].value == 1
-    assert left_sheet["AH6"].value == 10
+    left_sheet = left_book["알바근무"]
+    assert left_sheet["A3"].value == "김알바"
+    assert left_sheet["B3"].value == "900101-1234567"
+    assert left_sheet["C3"].value == "11/2, 11/3"
+    assert left_sheet["D3"].value == 10
+    assert left_sheet["E3"].value == 0
+    assert left_sheet["F3"].value == 12000
+    assert left_sheet["G3"].value == 120000
     left_names = [
         left_sheet.cell(row, col).value
         for row in range(1, (left_sheet.max_row or 1) + 1)

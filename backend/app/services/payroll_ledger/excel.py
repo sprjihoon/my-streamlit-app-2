@@ -406,11 +406,6 @@ def _fill_cell(cell, value) -> None:
     cell.value = value
 
 
-def _sheet_ref(sheet_name: str, coord: str) -> str:
-    quoted = sheet_name.replace("'", "''")
-    return f"='{quoted}'!{coord}"
-
-
 def _safe_sheet_title(affiliation: str, name: str, taken: set[str]) -> str:
     base = " ".join(part for part in ((affiliation or "").strip(), (name or "").strip()) if part) or "직원"
     base = "".join(ch for ch in base if ch not in r":\/?*[]")[:31] or "직원"
@@ -499,67 +494,212 @@ def _unmerge_from(ws, min_row: int) -> None:
         ws.unmerge_cells(ref)
 
 
-def _write_person_block(ws, start: int, sheet_name: str, seq_formula, styles: list[list[dict]]) -> None:
-    for offset, src_row in enumerate((39, 40, 41)):
+def _amount(line: dict, key: str) -> int:
+    try:
+        return int(round(float(line.get(key) or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _hours(line: dict, key: str):
+    try:
+        value = float(line.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+    if value == int(value):
+        return int(value)
+    return value
+
+
+def _hire_value(value):
+    text = str(value or "")[:10]
+    try:
+        return datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return value or None
+
+
+def _set_value(cell, value) -> None:
+    from openpyxl.cell.cell import MergedCell
+    if isinstance(cell, MergedCell):
+        return
+    cell.value = value
+
+
+def _mask_rrn(value: str) -> str:
+    text = (value or "").strip()
+    if len(text) >= 8:
+        return f"{text[:8]}******"
+    return text
+
+
+def _ledger_rows(line: dict, seq: int) -> list[dict[int, object]]:
+    extra = _amount(line, "incentive_pay") + _amount(line, "special_pay")
+    return [
+        {
+            1: seq,
+            2: (line.get("employee_name") or "").strip(),
+            3: line.get("work_days") or "",
+            4: _hours(line, "base_hours"),
+            5: _hours(line, "overtime_hours"),
+            6: _amount(line, "base_pay"),
+            7: _amount(line, "overtime_pay"),
+            8: _amount(line, "holiday_pay"),
+            9: _amount(line, "annual_leave_pay"),
+            10: _amount(line, "gross_pay"),
+            11: _amount(line, "income_tax"),
+            12: _amount(line, "pension"),
+            13: _amount(line, "year_end_tax"),
+            14: _amount(line, "deduction_total"),
+            15: _amount(line, "net_pay"),
+        },
+        {
+            1: line.get("affiliation") or "",
+            2: _hire_value(line.get("hire_date")),
+            3: _hours(line, "holiday_hours"),
+            4: _hours(line, "night_hours"),
+            5: _hours(line, "hourly"),
+            6: _amount(line, "night_pay"),
+            7: _amount(line, "position_allowance"),
+            8: extra,
+            9: _amount(line, "attendance_deduction"),
+            11: _amount(line, "local_tax"),
+            12: _amount(line, "employment"),
+            13: _amount(line, "insurance_adjust"),
+        },
+        {
+            1: line.get("resident_id") or "",
+            3: _hours(line, "extra_hours"),
+            6: _amount(line, "vehicle_allowance"),
+            7: _amount(line, "meal_allowance"),
+            8: _amount(line, "settlement_pay"),
+            9: _amount(line, "bonus_pay"),
+            11: _amount(line, "health"),
+            12: _amount(line, "care"),
+            13: _amount(line, "prepaid"),
+        },
+    ]
+
+
+def _write_person_sheet_values(ws, line: dict) -> None:
+    """개인 시트의 급여칸은 수식 대신 대장 금액을 적는다. 0으로 나누거나 빈 수식이 남지 않는다."""
+    deductions = (
+        _amount(line, "pension")
+        + _amount(line, "health")
+        + _amount(line, "care")
+        + _amount(line, "income_tax")
+        + _amount(line, "local_tax")
+        + _amount(line, "employment")
+    )
+    known = {
+        "B13": _hours(line, "base_hours"),
+        "C13": _hours(line, "overtime_hours"),
+        "D13": _hours(line, "holiday_hours"),
+        "E13": _hours(line, "night_hours"),
+        "F13": line.get("work_days") or "",
+        "H20": _amount(line, "net_pay"),
+        "D20": _amount(line, "vehicle_allowance"),
+        "E20": _amount(line, "meal_allowance"),
+        "B24": _amount(line, "pension"),
+        "C24": _amount(line, "health"),
+        "D24": _amount(line, "care"),
+        "E24": _amount(line, "income_tax"),
+        "F24": _amount(line, "local_tax"),
+        "G24": _amount(line, "employment"),
+        "H24": deductions,
+        "I31": _hours(line, "hourly"),
+        "H31": _amount(line, "holiday_pay"),
+        "I33": _amount(line, "position_allowance"),
+        "H40": _amount(line, "incentive_pay") + _amount(line, "special_pay"),
+        "I39": _amount(line, "annual_leave_pay"),
+        "H41": _amount(line, "bonus_pay") or _amount(line, "settlement_pay"),
+        "M39": _amount(line, "year_end_tax"),
+        "M40": _amount(line, "insurance_adjust"),
+        "M41": _amount(line, "prepaid"),
+    }
+    for coord, value in known.items():
+        _set_value(ws[coord], value)
+    for offset, cols in enumerate(_ledger_rows(line, int(line.get("seq") or 1))):
+        for col, value in cols.items():
+            _set_value(ws.cell(39 + offset, col), value)
+
+
+def _write_person_block(ws, start: int, line: dict, seq: int, styles: list[list[dict]]) -> None:
+    rows = _ledger_rows(line, seq)
+    for offset in range(3):
         row = start + offset
         for col in range(1, 16):
             cell = ws.cell(row, col)
             _apply_style(cell, styles[offset][col - 1])
-            letter = cell.column_letter
-            if offset == 0 and letter == "A":
-                cell.value = seq_formula
-            elif letter in "JNO" and offset > 0:
-                cell.value = None
-            else:
-                cell.value = _sheet_ref(sheet_name, f"{letter}{src_row}")
-        ws.cell(start, 10).value = _sheet_ref(sheet_name, "J39")
-        ws.cell(start, 14).value = _sheet_ref(sheet_name, "N39")
-        ws.cell(start, 15).value = _sheet_ref(sheet_name, "O39")
+            _set_value(cell, rows[offset].get(col))
     ws.merge_cells(start_row=start, start_column=10, end_row=start + 2, end_column=10)
     ws.merge_cells(start_row=start, start_column=14, end_row=start + 2, end_column=14)
     ws.merge_cells(start_row=start, start_column=15, end_row=start + 2, end_column=15)
     ws.merge_cells(start_row=start + 2, start_column=1, end_row=start + 2, end_column=2)
 
 
-def _write_total_block(ws, start: int, person_starts: list[int], styles: list[list[dict]]) -> None:
+def _write_total_block(ws, start: int, lines: list[dict], styles: list[list[dict]]) -> None:
+    def total(key: str) -> int:
+        return sum(_amount(line, key) for line in lines)
+
+    extra = sum(_amount(line, "incentive_pay") + _amount(line, "special_pay") for line in lines)
+    rows = [
+        {
+            1: "합계",
+            6: total("base_pay"),
+            7: total("overtime_pay"),
+            8: total("holiday_pay"),
+            9: total("annual_leave_pay"),
+            10: total("gross_pay"),
+            11: total("income_tax"),
+            12: total("pension"),
+            13: total("year_end_tax"),
+            14: total("deduction_total"),
+            15: total("net_pay"),
+        },
+        {
+            6: total("night_pay"),
+            7: total("position_allowance"),
+            8: extra,
+            9: total("attendance_deduction"),
+            11: total("local_tax"),
+            12: total("employment"),
+            13: total("insurance_adjust"),
+        },
+        {
+            6: total("vehicle_allowance"),
+            7: total("meal_allowance"),
+            8: total("settlement_pay"),
+            9: total("bonus_pay"),
+            11: total("health"),
+            12: total("care"),
+            13: total("prepaid"),
+        },
+    ]
     for offset in range(3):
         row = start + offset
         for col in range(1, 16):
             cell = ws.cell(row, col)
             _apply_style(cell, styles[offset][col - 1])
-            cell.value = None
-        if offset == 0:
-            ws.cell(row, 1).value = "합계"
-        for col in "FGHIJKLM":
-            rows = [person + offset for person in person_starts]
-            if rows:
-                ws[f"{col}{row}"] = "=" + "+".join(f"{col}{r}" for r in rows)
-        if offset == 0:
-            ws.cell(row, 10).value = f"=SUM(F{start}:I{start + 2})"
-            ws.cell(row, 14).value = f"=SUM(K{start}:M{start + 2})"
-            ws.cell(row, 15).value = f"=J{start}-N{start}"
+            _set_value(cell, rows[offset].get(col))
     ws.merge_cells(start_row=start, start_column=1, end_row=start + 2, end_column=2)
     ws.merge_cells(start_row=start, start_column=10, end_row=start + 2, end_column=10)
     ws.merge_cells(start_row=start, start_column=14, end_row=start + 2, end_column=14)
     ws.merge_cells(start_row=start, start_column=15, end_row=start + 2, end_column=15)
 
 
-def _rewrite_summary(ws, sheet_names: list[str]) -> None:
+def _rewrite_summary(ws, lines: list[dict]) -> None:
     person_styles = [_row_style(ws, row) for row in (8, 9, 10)]
     total_styles = [_row_style(ws, row) for row in (32, 33, 34)]
     _unmerge_from(ws, 8)
     for row in range(8, 80):
         for col in range(1, 16):
             ws.cell(row, col).value = None
-    starts = []
-    for index, sheet_name in enumerate(sheet_names):
-        start = 8 + index * 3
-        starts.append(start)
-        seq = 1 if index == 0 else f"=A{starts[index - 1]}+1"
-        _write_person_block(ws, start, sheet_name, seq, person_styles)
-    reserved = max(8, len(sheet_names))
+    for index, line in enumerate(lines):
+        _write_person_block(ws, 8 + index * 3, line, index + 1, person_styles)
+    reserved = max(8, len(lines))
     total_row = 8 + reserved * 3
-    _write_total_block(ws, total_row, starts, total_styles)
+    _write_total_block(ws, total_row, lines, total_styles)
     last = total_row + 2
     ws.print_area = f"A1:O{last}"
     for row in range(8, last + 1):
@@ -570,6 +710,106 @@ def _fill_receipt_names(ws, names: list[str]) -> None:
     for index in range(20):
         cell = ws.cell(4 + index, 2)
         cell.value = names[index] if index < len(names) else None
+
+
+def _write_slip_values(ws, lines: list[dict], company: str, period: str, year: int, month: int) -> None:
+    """급여명세서 보이는 칸에 금액·성명을 값으로 적는다."""
+    when = datetime(year, month, 1)
+    for index, line in enumerate(lines):
+        start = 1 + index * 22
+        extra = _amount(line, "incentive_pay") + _amount(line, "special_pay")
+        values = {
+            (0, 1): when,
+            (0, 4): "급여명세서",
+            (1, 1): company,
+            (1, 2): "임금산정기간",
+            (1, 3): period,
+            (1, 6): "지급일 ",
+            (1, 7): "매달  15일",
+            (2, 1): "성명",
+            (2, 2): (line.get("employee_name") or "").strip(),
+            (2, 3): "주민번호",
+            (2, 4): _mask_rrn(line.get("resident_id") or ""),
+            (2, 6): "직무",
+            (2, 7): line.get("affiliation") or "",
+            (3, 5): "통상시급",
+            (3, 7): _hours(line, "hourly"),
+            (4, 1): "지급액",
+            (4, 3): "공제액",
+            (4, 5): "산출근거",
+            (5, 1): "기본급",
+            (5, 2): _amount(line, "base_pay"),
+            (5, 3): "소득세",
+            (5, 4): _amount(line, "income_tax"),
+            (5, 5): "기초자료",
+            (5, 6): "총근로일수 ",
+            (5, 8): line.get("work_days") or "",
+            (6, 1): "시간외근로수당",
+            (6, 2): _amount(line, "overtime_pay"),
+            (6, 3): "주민세",
+            (6, 4): _amount(line, "local_tax"),
+            (6, 6): "기본근로시간수",
+            (6, 8): _hours(line, "base_hours"),
+            (7, 1): "휴일수당",
+            (7, 2): _amount(line, "holiday_pay"),
+            (7, 3): "건강보험",
+            (7, 4): _amount(line, "health"),
+            (7, 6): "연장근로시간수 ",
+            (7, 8): _hours(line, "overtime_hours"),
+            (8, 1): "야간근로수당",
+            (8, 2): _amount(line, "night_pay"),
+            (8, 3): "국민연금",
+            (8, 4): _amount(line, "pension"),
+            (8, 6): "휴일근로시간수",
+            (8, 8): _hours(line, "holiday_hours"),
+            (9, 1): "직책수당",
+            (9, 2): _amount(line, "position_allowance"),
+            (9, 3): "고용보험",
+            (9, 4): _amount(line, "employment"),
+            (9, 6): "야간근로시간수",
+            (9, 8): _hours(line, "night_hours"),
+            (10, 1): "특근수당",
+            (10, 2): extra,
+            (10, 3): "장기요양",
+            (10, 4): _amount(line, "care"),
+            (11, 1): "차량지원금",
+            (11, 2): _amount(line, "vehicle_allowance"),
+            (11, 3): "연말정산환수",
+            (11, 4): _amount(line, "year_end_tax"),
+            (12, 1): "식대",
+            (12, 2): _amount(line, "meal_allowance"),
+            (12, 3): "보험료정산",
+            (12, 4): _amount(line, "insurance_adjust"),
+            (13, 1): "정산수당",
+            (13, 2): _amount(line, "settlement_pay"),
+            (13, 3): "기지급액",
+            (13, 4): _amount(line, "prepaid"),
+            (14, 1): "연차수당",
+            (14, 2): _amount(line, "annual_leave_pay"),
+            (15, 1): "근태공제",
+            (15, 2): _amount(line, "attendance_deduction"),
+            (16, 1): "상여금",
+            (16, 2): _amount(line, "bonus_pay"),
+            (17, 2): 0,
+            (18, 2): 0,
+            (19, 1): "지급 합계",
+            (19, 2): _amount(line, "gross_pay"),
+            (19, 3): "공제계",
+            (19, 4): _amount(line, "deduction_total"),
+            (19, 6): _amount(line, "net_pay"),
+            (21, 1): "귀하의 노고에 감사드립니다.",
+        }
+        for (offset, col), value in values.items():
+            _set_value(ws.cell(start + offset, col), value)
+
+
+def _clear_formula_errors(book) -> None:
+    for ws in book.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                value = cell.value
+                if isinstance(value, str) and ("#REF!" in value or "#DIV/0!" in value or "#VALUE!" in value or "#N/A" in value or "#NAME?" in value):
+                    _set_value(cell, None)
 
 
 def _extend_statement_slots(ws, count: int) -> None:
@@ -633,6 +873,7 @@ def fill_official_xlsx(ledger: dict) -> bytes:
             taken.add(title)
             by_name[name] = ws
         _fill_person_sheet(ws, line, company)
+        _write_person_sheet_values(ws, line)
         used.append(ws.title)
     keep = set(used)
     for sheet_name in list(book.sheetnames):
@@ -648,11 +889,20 @@ def fill_official_xlsx(ledger: dict) -> bytes:
     summary["A1"] = datetime(year, month, 1)
     summary["B3"] = ledger.get("period_label") or f"{year}.{month:02d}.01~{year}.{month:02d}.{last:02d}"
     summary["L3"] = company
-    _rewrite_summary(summary, used)
+    _rewrite_summary(summary, lines)
     if "급여명세서 수령 확인" in book.sheetnames:
         _fill_receipt_names(book["급여명세서 수령 확인"], [line["employee_name"].strip() for line in lines])
     if "급여명세서" in book.sheetnames:
         _extend_statement_slots(book["급여명세서"], len(used))
+        _write_slip_values(
+            book["급여명세서"],
+            lines,
+            company,
+            ledger.get("period_label") or f"{year}.{month:02d}.01~{year}.{month:02d}.{last:02d}",
+            year,
+            month,
+        )
+    _clear_formula_errors(book)
     buf = BytesIO()
     book.save(buf)
     return buf.getvalue()
