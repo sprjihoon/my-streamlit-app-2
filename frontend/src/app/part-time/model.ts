@@ -99,7 +99,7 @@ export async function downloadPartTimeExcel(year: number, month: number) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `틸리언 일용근로대장 ${year}년 ${String(month).padStart(2, '0')}월.xlsx`;
+  link.download = `틸리언 ${year}년 ${String(month).padStart(2, '0')}월 잡급대장.xlsx`;
   link.click();
   URL.revokeObjectURL(url);
 }

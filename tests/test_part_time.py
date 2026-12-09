@@ -156,13 +156,27 @@ def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance
     from io import BytesIO
     from openpyxl import load_workbook
     book = load_workbook(BytesIO(sheet.content))
+    assert book.sheetnames == ["잡급대장1~10"]
+    hours = book["잡급대장1~10"]
     names = [
-        book["11월"].cell(row, col).value
-        for row in range(1, (book["11월"].max_row or 1) + 1)
+        hours.cell(row, col).value
+        for row in range(1, (hours.max_row or 1) + 1)
         for col in range(1, 16)
     ]
     assert "일용알바" in names
     assert "장기알바" not in names
+    assert hours["C1"].value == "틸리언"
+    assert hours["B6"].value == "일용알바"
+    assert hours["C6"].value == "900101-1234567"
+    assert hours["F6"].value == 1
+    assert hours["G6"].value == 1
+    assert hours["E6"].value is None
+    assert hours["AH6"].value == 15
+    assert hours["AH7"].value == 3
+    assert hours["AF7"].value == 10320
+    assert hours["AE7"].value == 7.5
+    assert hours["AL6"].value == "=(AH6+AH7)*AF7"
+    assert "잡  급  대  장" in str(hours["E1"].value)
 
     hidden_excel = client.put(
         f"/part-time/workers/{daily_id}",
@@ -175,18 +189,13 @@ def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance
     assert any(item["worker_id"] == daily_id for item in kept.json()["slips"])
     sheet = client.get("/part-time/xlsx", params={"token": "admin-tok", "year": 2026, "month": 11})
     book = load_workbook(BytesIO(sheet.content))
+    hours = book["잡급대장1~10"]
     names = [
-        book["11월"].cell(row, col).value
-        for row in range(1, (book["11월"].max_row or 1) + 1)
-        for col in range(1, 16)
-    ]
-    gongdan = [
-        book["공단"].cell(row, col).value
-        for row in range(1, (book["공단"].max_row or 1) + 1)
+        hours.cell(row, col).value
+        for row in range(1, (hours.max_row or 1) + 1)
         for col in range(1, 16)
     ]
     assert "일용알바" not in names
-    assert "일용알바" not in gongdan
     restored = client.put(
         f"/part-time/workers/{daily_id}",
         params={"token": "admin-tok"},
@@ -327,18 +336,15 @@ def test_reported_worker_gets_weekly_holiday_and_unreported_does_not(isolated_ru
     from io import BytesIO
     from openpyxl import load_workbook
     book = load_workbook(BytesIO(sheet.content))
-    assert book.sheetnames[:2] == ["11월", "공단"]
-    ledger = book["11월"]
-    assert ledger["A1"].value == "2026년 11월 일용근로대장"
-    kim_block = None
-    for start in range(7, (ledger.max_row or 7) + 1, 19):
-        for origin in (2, 8):
-            if ledger.cell(start, origin).value == "김알바":
-                kim_block = (start, origin)
-                break
-        if kim_block:
-            break
-    assert kim_block is None
+    assert book.sheetnames == ["잡급대장1~10"]
+    hours = book["잡급대장1~10"]
+    assert "잡  급  대  장" in str(hours["E1"].value)
+    names = [
+        hours.cell(row, col).value
+        for row in range(1, (hours.max_row or 1) + 1)
+        for col in range(1, 4)
+    ]
+    assert "김알바" not in names
 
     left = client.put(
         f"/part-time/workers/{reported_body['id']}",

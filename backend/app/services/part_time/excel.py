@@ -1,172 +1,118 @@
-"""노무사 전달 일용근로대장. 제출 서식과 같은 칸에 신고 알바만 적는다."""
+"""노무사 전달 잡급대장. 주신 잡급대장 시트만 채우고 급여명세서 탭은 넣지 않는다."""
 from __future__ import annotations
 
-from copy import copy
+import calendar
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 
 from openpyxl import load_workbook
 
-TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "assets" / "part_time_ledger_template.xlsx"
-_BLOCK_HEIGHT = 19
-_FIRST_BLOCK = 7
-_GONG_SLOTS = (
-    {"name": "O", "days": ("O", "S", "T", "Y", "AA"), "avg": "V"},
-    {"name": "AE", "days": ("AE", "AF", "AH", "AM", "AP"), "avg": "AI"},
-    {"name": "AT", "days": ("AT", "AU", "AZ", "BF", "BH"), "avg": "BB"},
-    {"name": "BM", "days": ("BM", "BQ", "BW", "CB", "CF"), "avg": "BY"},
-)
+_TEMPLATE = Path(__file__).resolve().parents[2] / "assets" / "part_time_wage_ledger_template.xlsx"
+_SHEET = "잡급대장1~10"
+_SLOTS = 20
+_FIRST_ROW = 6
+_JOB_CODE = 28
 
 
-def _won(amount: int) -> str:
-    return f"{int(amount):,} 원 "
+def _number(value) -> float | int:
+    number = float(value or 0)
+    if abs(number - round(number)) < 1e-9:
+        return int(round(number))
+    return round(number, 2)
 
 
-def _hours_label(value: float) -> str:
-    rounded = round(float(value), 2)
-    text = str(int(rounded)) if rounded == int(rounded) else f"{rounded:g}"
-    return f"{text}시간"
+def _won(value) -> int | None:
+    amount = int(value or 0)
+    return amount or None
 
 
-def _slot_count(needed: int) -> int:
-    count = 8
-    while count < needed:
-        count += 2
-    return count
+def _set_plain(cell, value) -> None:
+    if isinstance(cell.value, str) and cell.value.startswith("="):
+        return
+    cell.value = value
 
 
-def _copy_block(ws, src_start: int, dst_start: int) -> None:
-    for offset in range(_BLOCK_HEIGHT):
-        src_row = src_start + offset
-        dst_row = dst_start + offset
-        for col in range(1, 13):
-            src = ws.cell(src_row, col)
-            dst = ws.cell(dst_row, col)
-            dst.value = src.value
-            if src.has_style:
-                dst.font = copy(src.font)
-                dst.border = copy(src.border)
-                dst.fill = copy(src.fill)
-                dst.number_format = src.number_format
-                dst.alignment = copy(src.alignment)
-        if ws.row_dimensions[src_row].height:
-            ws.row_dimensions[dst_row].height = ws.row_dimensions[src_row].height
-    for origin in (2, 8):
-        for offset in range(5):
-            ws.merge_cells(
-                start_row=dst_start + offset,
-                start_column=origin,
-                end_row=dst_start + offset,
-                end_column=origin + 4,
-            )
-    for col in (1, 7):
-        ws.merge_cells(
-            start_row=dst_start + 5,
-            start_column=col,
-            end_row=dst_start + 18,
-            end_column=col,
-        )
+def _clear_slot(ws, row: int) -> None:
+    _set_plain(ws.cell(row, 2), None)
+    _set_plain(ws.cell(row, 3), None)
+    for col in range(5, 20):
+        _set_plain(ws.cell(row, col), None)
+    for col in range(5, 21):
+        _set_plain(ws.cell(row + 1, col), None)
+    for coord in ((row, 24), (row, 25), (row, 26), (row, 27), (row, 34), (row, 40), (row + 1, 31), (row + 1, 32), (row + 1, 34)):
+        _set_plain(ws.cell(*coord), None)
 
 
-def _ensure_slots(ws, needed: int) -> list[tuple[int, int]]:
-    blocks = _slot_count(needed) // 2
-    last_ready = 4
-    src_start = _FIRST_BLOCK + (last_ready - 1) * _BLOCK_HEIGHT
-    for index in range(last_ready, blocks):
-        _copy_block(ws, src_start, _FIRST_BLOCK + index * _BLOCK_HEIGHT)
-    slots = []
-    for index in range(blocks):
-        start = _FIRST_BLOCK + index * _BLOCK_HEIGHT
-        slots.append((start, 2))
-        slots.append((start, 8))
-    return slots
+def _ensure_formulas(ws, row: int) -> None:
+    nxt = row + 1
+    ws.cell(row, 21).value = f"=SUM(E{row}:T{nxt})"
+    ws.cell(row, 23).value = f"=AL{row}"
+    ws.cell(row, 28).value = f"=X{row}+Y{row}+Z{row}+AA{row}"
+    ws.cell(row, 29).value = f"=W{row}-AB{row}"
+    ws.cell(row, 38).value = f"=(AH{row}+AH{nxt})*AF{nxt}"
+    ws.cell(row, 39).value = f"=ROUNDDOWN(W{row}*1,-3)"
+    labels = {
+        (row, 30): "직종코드",
+        (row, 31): _JOB_CODE,
+        (row, 32): "시급",
+        (row, 33): "기본근무시간",
+        (nxt, 30): "근무시간",
+        (nxt, 33): "주휴시간",
+    }
+    for (label_row, col), text in labels.items():
+        cell = ws.cell(label_row, col)
+        if cell.value in (None, ""):
+            cell.value = text
 
 
-def _write_hours(ws, start: int, origin: int, hours_by_day: dict) -> None:
+def _fill_slot(ws, row: int, person: dict) -> None:
+    _clear_slot(ws, row)
+    _ensure_formulas(ws, row)
+    ws.cell(row, 2).value = person.get("name") or ""
+    ws.cell(row, 3).value = person.get("resident_id") or ""
+    hours_by_day = person.get("hours_by_day") or {}
     for day, hours in hours_by_day.items():
-        if not hours:
+        if _number(hours) <= 0:
             continue
-        group = (int(day) - 1) // 5
-        index = (int(day) - 1) % 5
-        cell = ws.cell(start + 6 + group * 2, origin + index, hours)
-        cell.number_format = "0.##"
-
-
-def _write_ledger_person(ws, start: int, origin: int, person: dict) -> None:
-    ws.cell(start, origin, person["name"])
-    ws.cell(start + 1, origin, person["resident_id"])
-    ws.cell(start + 2, origin, f"{person['work_days']}일")
-    if person["average_hours"]:
-        ws.cell(start + 3, origin, _hours_label(person["average_hours"]))
-    pay = ws.cell(start + 4, origin, int(person["taxable_pay"]))
-    pay.number_format = '_-* #,##0_-;\\-* #,##0_-;_-* "-"_-;_-@_-'
-    _write_hours(ws, start, origin, person.get("hours_by_day") or {})
-
-
-def _mark_days(ws, slot: dict, hours_by_day: dict) -> None:
-    for day, hours in hours_by_day.items():
-        if not hours:
+        day_no = int(day)
+        if day_no < 1 or day_no > 31:
             continue
-        group = (int(day) - 1) // 5
-        index = (int(day) - 1) % 5
-        ws[f"{slot['days'][index]}{26 + group * 2 + 1}"] = "o"
-
-
-def _write_gong_person(ws, slot: dict, person: dict, month: int) -> None:
-    column = slot["name"]
-    ws[f"{column}21"] = person["name"]
-    ws[f"{column}22"] = person["resident_id"]
-    ws[f"{column}23"] = "한국"
-    ws[f"{column}25"] = "029"
-    ws[f"{column}40"] = f"{person['work_days']} 일 "
-    average = _hours_label(person["average_hours"]).removesuffix("시간")
-    ws[f"{slot['avg']}40"] = f"{average} 시간 "
-    ws[f"{column}41"] = f"{person['work_days']} 일 "
-    ws[f"{column}42"] = _won(person["taxable_pay"])
-    ws[f"{column}43"] = _won(person["taxable_pay"] + person["nontaxable_pay"])
-    ws[f"{column}44"] = 1
-    ws[f"{column}47"] = f"{month}월 "
-    ws[f"{column}48"] = _won(person["taxable_pay"])
-    ws[f"{column}49"] = _won(person["nontaxable_pay"])
-    ws[f"{column}50"] = _won(person["income_tax"])
-    ws[f"{column}51"] = _won(person["local_tax"])
-    _mark_days(ws, slot, person.get("hours_by_day") or {})
-
-
-def _usable_business_number(value: str) -> str:
-    text = (value or "").strip()
-    digits = text.replace("-", "")
-    if not digits or set(digits) <= {"0"}:
-        return ""
-    return text
+        if day_no <= 15:
+            ws.cell(row, 4 + day_no).value = 1
+        else:
+            ws.cell(row + 1, 4 + day_no - 15).value = 1
+    basic = _number(person.get("basic_hours"))
+    holiday = _number(person.get("weekly_holiday_hours"))
+    days = sum(1 for hours in hours_by_day.values() if _number(hours) > 0)
+    ws.cell(row, 34).value = basic
+    ws.cell(row + 1, 34).value = holiday
+    ws.cell(row + 1, 32).value = int(person.get("hourly_wage") or 0)
+    if days:
+        ws.cell(row + 1, 31).value = _number(float(person.get("basic_hours") or 0) / days)
+    ws.cell(row, 24).value = _won(person.get("pension"))
+    ws.cell(row, 25).value = _won(person.get("employment_insurance"))
+    ws.cell(row, 26).value = _won(person.get("health"))
+    ws.cell(row, 27).value = _won(person.get("care"))
 
 
 def render_part_time_xlsx(year: int, month: int, company: dict, people: list[dict]) -> bytes:
-    book = load_workbook(TEMPLATE_PATH)
-    sheet = book["양식"]
-    sheet.title = f"{month}월"
-    sheet["A1"] = f"{year}년 {month}월 일용근로대장"
-    if company.get("company_name"):
-        sheet["B3"] = company["company_name"]
-    business_number = _usable_business_number(company.get("business_number") or "")
-    if business_number:
-        sheet["B4"] = business_number
-
-    ordered = sorted(people, key=lambda person: (person.get("name") or "", person.get("worker_id") or 0))
-    slots = _ensure_slots(sheet, len(ordered))
-    for slot, person in zip(slots, ordered):
-        _write_ledger_person(sheet, slot[0], slot[1], person)
-
-    gong = book["공단"]
-    pages = [gong]
-    page_count = max(1, (len(ordered) + 3) // 4)
-    for index in range(1, page_count):
-        copied = book.copy_worksheet(gong)
-        copied.title = f"공단{index + 1}"
-        pages.append(copied)
-    for index, person in enumerate(ordered):
-        _write_gong_person(pages[index // 4], _GONG_SLOTS[index % 4], person, month)
-
-    buf = BytesIO()
-    book.save(buf)
-    return buf.getvalue()
+    book = load_workbook(_TEMPLATE)
+    if "일용직급여명세서1" in book.sheetnames:
+        del book["일용직급여명세서1"]
+    sheet = book[_SHEET]
+    sheet["C1"] = (company or {}).get("company_name") or "틸리언"
+    sheet["D1"] = date(year, month, 1)
+    last = calendar.monthrange(year, month)[1]
+    sheet["W2"] = f"{year}.{month:02d}.01~{year}.{month:02d}.{last:02d}"
+    chosen = list(people or [])[:_SLOTS]
+    for index in range(_SLOTS):
+        row = _FIRST_ROW + index * 2
+        if index < len(chosen):
+            _fill_slot(sheet, row, chosen[index])
+            sheet.cell(row, 1).value = index + 1
+        else:
+            _clear_slot(sheet, row)
+    buffer = BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()

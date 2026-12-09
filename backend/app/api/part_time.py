@@ -795,7 +795,7 @@ def download_xlsx(year: int, month: int, token: str):
             "hours_by_day": hours_by_day,
         })
     content = render_part_time_xlsx(year, month, _company_for_excel(), people)
-    filename = quote(f"틸리언 일용근로대장 {year}년 {month:02d}월.xlsx")
+    filename = quote(f"틸리언 {year}년 {month:02d}월 잡급대장.xlsx")
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
