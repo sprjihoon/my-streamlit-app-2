@@ -81,7 +81,9 @@ def test_monthly_ledger_uses_contract_pay_and_keeps_the_saved_month(isolated_run
     assert ws["H1"].value == "급여대장"
     assert ws["A1"].value.month == 11
     assert "2026.11.01" in str(ws["B3"].value)
-    assert isinstance(ws["B8"].value, str) and str(ws["B8"].value).startswith("=")
+    assert isinstance(ws["B8"].value, str) and not str(ws["B8"].value).startswith("=")
+    assert isinstance(ws["F8"].value, (int, float))
+    assert isinstance(ws["O8"].value, (int, float))
 
 
 def _sample_workbook() -> bytes:
@@ -175,8 +177,15 @@ def test_official_workbook_keeps_the_october_form_for_the_labor_office():
     assert "2026.11.01~2026.11.30" == book["급여대장"]["B3"].value
     assert book["수선팀장 전은정"]["H20"].value == 1966730
     assert book["수선팀장 전은정"]["D20"].value == 200000
-    assert str(book["수선팀장 전은정"]["B24"].value).startswith("=")
-    assert str(book["급여대장"]["B8"].value).startswith("=")
+    assert book["수선팀장 전은정"]["B24"].value == 94090
+    assert book["수선팀장 전은정"]["I31"].value == 10436
+    assert book["급여대장"]["B8"].value == "장성령"
+    assert book["급여대장"]["F8"].value == 2914510
+    assert book["급여대장"]["O8"].value == 2600000
+    assert book["급여대장"]["J32"].value == 18270640
+    assert book["급여명세서"]["B3"].value == "장성령"
+    assert book["급여명세서"]["B6"].value == 2914510
+    assert book["급여명세서"]["F20"].value == 2600000
     assert book["급여명세서 수령 확인"]["B4"].value == "장성령"
     assert book["급여명세서 수령 확인"]["B11"].value == "김민정"
     assert book["급여명세서 수령 확인"]["B12"].value in (None, "")
@@ -213,9 +222,10 @@ def test_official_workbook_keeps_only_this_month_people_and_monthly_changes():
     assert book["패션팀장 장성령"]["I39"].value == 50000
     hong = next(name for name in book.sheetnames if book[name]["B3"].value == "홍길동")
     assert book[hong]["H20"].value == 1500000
-    assert "전은정" in str(book["급여대장"]["B8"].value) or "장성령" in str(book["급여대장"]["B8"].value)
-    assert "장성령" in str(book["급여대장"]["B8"].value)
-    assert "홍길동" in str(book["급여대장"]["B11"].value)
+    assert book["급여대장"]["B8"].value == "장성령"
+    assert book["급여대장"]["B11"].value == "홍길동"
+    assert isinstance(book["급여대장"]["F8"].value, (int, float))
+    assert isinstance(book["급여대장"]["O11"].value, (int, float))
     assert book["급여명세서 수령 확인"]["B4"].value == "장성령"
     assert book["급여명세서 수령 확인"]["B5"].value == "홍길동"
     assert book["급여명세서 수령 확인"]["B6"].value in (None, "")
@@ -319,3 +329,16 @@ def test_month_changes_are_saved_and_filled_in_the_official_workbook(isolated_ru
     assert book["패션팀장 장성령"]["I39"].value == 50000
     assert "단시간 김민정" not in book.sheetnames
     assert book["급여명세서 수령 확인"]["B4"].value == "장성령"
+    removed = [item["employee_name"] for item in saved.json()["removed"]]
+    assert "김민정" in removed
+    restored = client.post(
+        "/payroll-ledgers/2026/11/restore",
+        params={"token": "admin-tok"},
+        json={"employee_name": "김민정"},
+    )
+    assert restored.status_code == 200, restored.text
+    assert "김민정" in [line["employee_name"] for line in restored.json()["lines"]]
+    assert "김민정" not in [item["employee_name"] for item in restored.json()["removed"]]
+    brought_back = client.get("/payroll-ledgers/2026/11/xlsx", params={"token": "admin-tok"})
+    restored_book = load_workbook(BytesIO(brought_back.content))
+    assert "단시간 김민정" in restored_book.sheetnames

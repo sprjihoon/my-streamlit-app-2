@@ -46,6 +46,11 @@ interface PayrollLine {
   keep?: boolean;
 }
 
+interface RemovedEmployee {
+  employee_name: string;
+  user_id: number;
+}
+
 interface Ledger {
   year: number;
   month: number;
@@ -54,6 +59,7 @@ interface Ledger {
   created_at: string;
   origin?: string;
   lines: PayrollLine[];
+  removed?: RemovedEmployee[];
   totals: PayrollLine;
   released_at?: string | null;
   existed?: boolean;
@@ -215,6 +221,25 @@ export default function PayrollLedgerPage() {
     setSuccess('이달 변동을 저장했습니다. 노무사 전달용 엑셀을 받으면 이 값이 양식에 채워집니다.');
   }
 
+  async function restoreEmployee(name: string) {
+    const token = localStorage.getItem('token') || '';
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    const res = await fetch(`${API}/payroll-ledgers/${year}/${month}/restore?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employee_name: name }),
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setError(await apiError(res));
+      return;
+    }
+    showLedger(await res.json());
+    setSuccess(`${name} 님을 이달 급여대장에 다시 넣었습니다.`);
+  }
+
   async function releaseSlips() {
     const ok = await ask('이달 급여명세서를 근로자에게 제공합니다.\n본인 분만 확인할 수 있습니다.\n진행할까요?');
     if (!ok) return;
@@ -335,7 +360,7 @@ export default function PayrollLedgerPage() {
         <>
         <Card style={{ marginBottom: '1rem' }}>
           <p style={{ marginTop: 0, color: '#374151' }}>
-            이달 변동(연장·연차·상여·퇴사 제외)을 저장하면 노무사 전달용 엑셀에 그대로 들어갑니다. 엑셀에서 다시 고칠 필요는 없습니다.
+            이달 변동(연장·연차·상여·퇴사 제외)을 저장하면 노무사 전달용 엑셀에 그대로 들어갑니다. 포함을 끄고 저장해도 아래에서 다시 넣을 수 있습니다.
           </p>
           <div style={{ overflowX: 'auto' }}>
             <table>
@@ -392,6 +417,18 @@ export default function PayrollLedgerPage() {
             <Button type="button" variant="primary" disabled={busy} onClick={saveChanges}>이달 변동 저장</Button>
             <Button type="button" variant="secondary" disabled={busy} onClick={download}>노무사 전달용 엑셀</Button>
           </div>
+          {(ledger.removed || []).length > 0 && (
+            <div style={{ marginTop: '0.9rem' }}>
+              <p style={{ margin: '0 0 0.45rem', color: '#92400e' }}>이번 달 엑셀에서 뺀 직원입니다. 다시 넣기를 누르면 노무사 전달용 엑셀에 돌아옵니다.</p>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {(ledger.removed || []).map((person) => (
+                  <Button key={person.employee_name} type="button" variant="secondary" disabled={busy} onClick={() => restoreEmployee(person.employee_name)}>
+                    {person.employee_name} 다시 넣기
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </Card>
         <Card>
           <p style={{ marginTop: 0, color: '#374151' }}>

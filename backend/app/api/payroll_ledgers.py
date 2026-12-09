@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import re
 from datetime import datetime
 from urllib.parse import quote
@@ -523,6 +524,132 @@ def _totals(lines: list[dict]) -> dict:
     return {name: sum(int(line.get(name) or 0) for line in lines) for name in MONEY_TOTALS}
 
 
+def _ensure_removed_table() -> None:
+    with get_connection() as con:
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payroll_removed_lines (
+                year INTEGER NOT NULL,
+                month INTEGER NOT NULL,
+                user_id INTEGER NOT NULL DEFAULT 0,
+                employee_name TEXT NOT NULL,
+                line_json TEXT NOT NULL,
+                removed_at TEXT NOT NULL,
+                PRIMARY KEY (year, month, employee_name)
+            )
+            """
+        )
+        con.commit()
+
+
+def _remember_removed(year: int, month: int, lines: list[dict]) -> None:
+    if not lines:
+        return
+    _ensure_removed_table()
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_connection() as con:
+        for line in lines:
+            name = (line.get("employee_name") or "").strip()
+            if not name:
+                continue
+            con.execute(
+                """
+                INSERT INTO payroll_removed_lines
+                    (year, month, user_id, employee_name, line_json, removed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(year, month, employee_name) DO UPDATE SET
+                    user_id = excluded.user_id,
+                    line_json = excluded.line_json,
+                    removed_at = excluded.removed_at
+                """,
+                (year, month, int(line.get("user_id") or 0), name, json.dumps(line, ensure_ascii=False), stamp),
+            )
+        con.commit()
+
+
+def _forget_removed(year: int, month: int, name: str) -> None:
+    _ensure_removed_table()
+    with get_connection() as con:
+        con.execute(
+            "DELETE FROM payroll_removed_lines WHERE year = ? AND month = ? AND employee_name = ?",
+            (year, month, name.strip()),
+        )
+        con.commit()
+
+
+def _restorable(year: int, month: int, current_lines: list[dict], origin: str = "") -> list[dict]:
+    """포함을 끄고 저장해 빠진 직원. 이미 지운 달은 전월 대장에 있던 사람으로 찾는다."""
+    current_names = {(line.get("employee_name") or "").strip() for line in current_lines}
+    found: list[dict] = []
+    seen: set[str] = set()
+    _ensure_removed_table()
+    with get_connection() as con:
+        rows = con.execute(
+            """
+            SELECT employee_name, user_id
+            FROM payroll_removed_lines
+            WHERE year = ? AND month = ?
+            ORDER BY employee_name
+            """,
+            (year, month),
+        ).fetchall()
+    for name, user_id in rows:
+        name = (name or "").strip()
+        if not name or name in current_names or name in seen:
+            continue
+        seen.add(name)
+        found.append({"employee_name": name, "user_id": int(user_id or 0), "source": "removed"})
+    left_ids, left_names = _left_before_month(year, month)
+    previous = _previous_ledger(year, month)
+    earlier = previous["lines"] if previous else []
+    if not earlier and origin != "excel":
+        try:
+            earlier, _skipped, _from_previous = _lines_for_month(year, month)
+        except Exception:
+            earlier = []
+    for line in earlier:
+        name = (line.get("employee_name") or "").strip()
+        if (
+            not name
+            or name in current_names
+            or name in seen
+            or name in left_names
+            or line.get("user_id") in left_ids
+        ):
+            continue
+        seen.add(name)
+        found.append({
+            "employee_name": name,
+            "user_id": int(line.get("user_id") or 0),
+            "source": "previous" if previous else "contract",
+        })
+    return found
+
+
+def _removed_snapshot(year: int, month: int, name: str) -> dict | None:
+    _ensure_removed_table()
+    with get_connection() as con:
+        row = con.execute(
+            """
+            SELECT line_json FROM payroll_removed_lines
+            WHERE year = ? AND month = ? AND employee_name = ?
+            """,
+            (year, month, name.strip()),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        line = json.loads(row[0])
+    except json.JSONDecodeError:
+        return None
+    return line if isinstance(line, dict) else None
+
+
+def _with_removed(shown: dict, year: int, month: int) -> dict:
+    shown["removed"] = _restorable(year, month, shown.get("lines") or [], shown.get("origin") or "")
+    return shown
+
+
 def _public_line(line: dict) -> dict:
     shown = dict(line)
     shown["resident_id"] = _mask_rrn(str(line.get("resident_id") or ""))
@@ -693,7 +820,7 @@ def get_ledger(year: int, month: int, token: str):
         raise HTTPException(status_code=404, detail="이 달 급여대장이 없습니다.")
     shown = dict(ledger)
     shown["lines"] = [_public_line(line) for line in ledger["lines"]]
-    return shown
+    return _with_removed(shown, year, month)
 
 
 @router.post("")
@@ -722,8 +849,12 @@ def update_ledger_lines(year: int, month: int, body: LedgerChanges, token: str):
         raise HTTPException(status_code=404, detail="이 달 급여대장이 없습니다.")
     current = {int(line["seq"]): line for line in ledger["lines"]}
     updated: list[dict] = []
+    dropped: list[dict] = []
     for change in body.lines:
         if not change.keep:
+            line = current.get(change.seq)
+            if line:
+                dropped.append(dict(line))
             continue
         line = current.get(change.seq)
         if not line:
@@ -758,6 +889,9 @@ def update_ledger_lines(year: int, month: int, body: LedgerChanges, token: str):
     for seq, line in enumerate(updated, start=1):
         line["seq"] = seq
     saved = _store(year, month, ledger["company_name"], ledger["period_label"], updated, ledger.get("origin") or "contract", True)
+    _remember_removed(year, month, dropped)
+    for line in updated:
+        _forget_removed(year, month, line.get("employee_name") or "")
     add_log(
         action_type="급여대장 변동",
         target_type="payroll_ledger",
@@ -768,7 +902,61 @@ def update_ledger_lines(year: int, month: int, body: LedgerChanges, token: str):
     )
     shown = dict(saved)
     shown["lines"] = [_public_line(line) for line in saved["lines"]]
-    return shown
+    return _with_removed(shown, year, month)
+
+
+class RestoreIn(BaseModel):
+    employee_name: str
+
+
+@router.post("/{year}/{month}/restore")
+def restore_line(year: int, month: int, body: RestoreIn, token: str):
+    actor = _admin(token)
+    if month < 1 or month > 12:
+        raise HTTPException(status_code=400, detail="월은 1부터 12까지입니다.")
+    ledger = _load(year, month)
+    if not ledger:
+        raise HTTPException(status_code=404, detail="이 달 급여대장이 없습니다.")
+    name = body.employee_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="이름을 입력하세요.")
+    if any((line.get("employee_name") or "").strip() == name for line in ledger["lines"]):
+        raise HTTPException(status_code=400, detail="이미 이 달 급여대장에 있습니다.")
+    line = _removed_snapshot(year, month, name)
+    if line is None:
+        previous = _previous_ledger(year, month)
+        earlier = previous["lines"] if previous else []
+        line = next((item for item in earlier if (item.get("employee_name") or "").strip() == name), None)
+    if line is None:
+        candidates, _skipped, _from_previous = _lines_for_month(year, month)
+        line = next((item for item in candidates if (item.get("employee_name") or "").strip() == name), None)
+    if line is None:
+        raise HTTPException(status_code=404, detail="다시 넣을 직원을 찾지 못했습니다.")
+    updated = [dict(item) for item in ledger["lines"]]
+    updated.append(dict(line))
+    for seq, item in enumerate(updated, start=1):
+        item["seq"] = seq
+    saved = _store(
+        year,
+        month,
+        ledger["company_name"],
+        ledger["period_label"],
+        updated,
+        ledger.get("origin") or "contract",
+        True,
+    )
+    _forget_removed(year, month, name)
+    add_log(
+        action_type="급여대장 복구",
+        target_type="payroll_ledger",
+        target_id=f"{year}-{month:02d}",
+        target_name=name,
+        user_nickname=actor["nickname"],
+        details="포함",
+    )
+    shown = dict(saved)
+    shown["lines"] = [_public_line(item) for item in saved["lines"]]
+    return _with_removed(shown, year, month)
 
 
 @router.get("/{year}/{month}/xlsx")

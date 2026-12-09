@@ -238,6 +238,25 @@ export default function PartTimePage() {
     await load(year, month);
   }
 
+  async function setExcelExcluded(workerId: number, excluded: boolean, name: string) {
+    const token = localStorage.getItem('token') || '';
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    const res = await fetch(`${API}/part-time/workers/${workerId}?token=${encodeURIComponent(token)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exclude_from_excel: excluded }),
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setError(await apiError(res));
+      return;
+    }
+    setSuccess(excluded ? `${name} 님을 노무사 엑셀에서 뺐습니다.` : `${name} 님을 노무사 엑셀에 다시 넣었습니다.`);
+    await load(year, month);
+  }
+
   function dropWorker(date: string, workerId: number) {
     const data = calendarRef.current;
     if (!data) return;
@@ -432,6 +451,9 @@ export default function PartTimePage() {
                   <span style={{ marginLeft: 6, color: '#374151', fontSize: '0.75rem' }}>{won(worker.hourly_wage)}</span>
                 </div>
                 <Button type="button" variant="ghost" onClick={() => openEdit(worker)}>수정</Button>
+                {worker.exclude_from_excel && (
+                  <Button type="button" variant="secondary" disabled={busy} onClick={() => setExcelExcluded(worker.id, false, worker.name)}>엑셀에 다시 넣기</Button>
+                )}
               </div>
             ))}
           </div>
