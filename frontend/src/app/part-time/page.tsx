@@ -253,7 +253,7 @@ export default function PartTimePage() {
       setError(await apiError(res));
       return;
     }
-    setSuccess(excluded ? `${name} 님을 노무사 엑셀에서 뺐습니다.` : `${name} 님을 노무사 엑셀에 다시 넣었습니다.`);
+    setSuccess(excluded ? `${name} 님을 노무사 엑셀에서 뺐고 주휴수당은 없습니다.` : `${name} 님을 노무사 엑셀에 다시 넣었습니다. 주휴수당이 다시 계산됩니다.`);
     await load(year, month);
   }
 
@@ -631,10 +631,10 @@ export default function PartTimePage() {
                 엑셀파일 저장에서 빼기
               </label>
               <p style={{ margin: '0.35rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>
-                체크한 알바는 노무사 전달용 엑셀에서 빠집니다. 달력과 급여는 그대로입니다.
+                체크한 알바는 노무사 전달용 엑셀에서 빠지고 주휴수당도 없습니다. 근무한 시간 수당은 그대로입니다.
               </p>
               {workerDraft.leaving && (
-                <p style={{ margin: '0.75rem 0 0', color: '#92400e' }}>그만둔 알바는 달력에 새로 올릴 수 없습니다. 지난 근무 기록은 남고, 다시 불러오기에서 되돌릴 수 있습니다.</p>
+                <p style={{ margin: '0.75rem 0 0', color: '#92400e' }}>그만둔 알바는 달력에 새로 올릴 수 없습니다. 그달에 일한 기록은 노무사 엑셀에 남고, 다시 불러오기에서 되돌릴 수 있습니다.</p>
               )}
             </div>
             <div className="data-modal-foot">

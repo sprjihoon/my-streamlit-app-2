@@ -530,7 +530,10 @@ def month_calendar(year: int, month: int, token: str):
             while day <= sunday:
                 basic += hours.get((worker["id"], day.isoformat()), 0.0)
                 day += timedelta(days=1)
-            holiday_hours, holiday_pay = weekly_holiday_pay(basic, worker["hourly_wage"], worker["reported"])
+            if worker.get("exclude_from_excel"):
+                holiday_hours, holiday_pay = 0.0, 0
+            else:
+                holiday_hours, holiday_pay = weekly_holiday_pay(basic, worker["hourly_wage"], worker["reported"])
             if basic <= 0 and holiday_pay <= 0:
                 continue
             people.append({
@@ -777,14 +780,18 @@ def _company_for_excel() -> dict:
 def download_xlsx(year: int, month: int, token: str):
     _admin(token)
     data = month_calendar(year, month, token)
-    slips = [slip for slip in _slips(data) if slip.get("pay_regime") == "daily"]
     with get_connection() as con:
         rows = con.execute("SELECT id, resident_id FROM part_time_workers").fetchall()
     resident = {row[0]: row[1] for row in rows}
     excluded = {worker["id"] for worker in data["workers"] if worker.get("exclude_from_excel")}
     people = []
-    for slip in slips:
+    for slip in _slips(data):
         if slip["worker_id"] in excluded:
+            continue
+        if not slip.get("lines"):
+            continue
+        # 재직 중인 알바는 일용근로만 넣는다. 그만둔 알바는 그달에 일이 있으면 넣는다.
+        if slip.get("pay_regime") != "daily" and slip.get("active", True):
             continue
         hours_by_day = {}
         for line in slip["lines"]:

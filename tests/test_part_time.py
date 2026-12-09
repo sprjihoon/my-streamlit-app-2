@@ -186,7 +186,12 @@ def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance
     assert hidden_excel.status_code == 200, hidden_excel.text
     assert hidden_excel.json()["exclude_from_excel"] is True
     kept = client.get("/part-time/slips", params={"token": "admin-tok", "year": 2026, "month": 11})
-    assert any(item["worker_id"] == daily_id for item in kept.json()["slips"])
+    kept_slip = next(item for item in kept.json()["slips"] if item["worker_id"] == daily_id)
+    assert kept_slip["weekly_holiday_hours"] == 0
+    assert kept_slip["weekly_holiday_pay"] == 0
+    assert kept_slip["taxable_pay"] == 154800
+    assert kept_slip["employment_insurance"] == 1390
+    assert kept_slip["net_pay"] == 153410
     sheet = client.get("/part-time/xlsx", params={"token": "admin-tok", "year": 2026, "month": 11})
     book = load_workbook(BytesIO(sheet.content))
     hours = book["잡급대장1~10"]
@@ -203,6 +208,10 @@ def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance
     )
     assert restored.status_code == 200
     assert restored.json()["exclude_from_excel"] is False
+    back = client.get("/part-time/slips", params={"token": "admin-tok", "year": 2026, "month": 11})
+    back_slip = next(item for item in back.json()["slips"] if item["worker_id"] == daily_id)
+    assert back_slip["weekly_holiday_pay"] == 30960
+    assert back_slip["taxable_pay"] == 185760
 
 
 def test_reported_worker_gets_weekly_holiday_and_unreported_does_not(isolated_runtime):
@@ -353,6 +362,19 @@ def test_reported_worker_gets_weekly_holiday_and_unreported_does_not(isolated_ru
     )
     assert left.status_code == 200, left.text
     assert left.json()["active"] is False
+    after_leave = client.get("/part-time/xlsx", params={"token": "admin-tok", "year": 2026, "month": 11})
+    left_book = load_workbook(BytesIO(after_leave.content))
+    left_sheet = left_book["잡급대장1~10"]
+    assert left_sheet["B6"].value == "김알바"
+    assert left_sheet["F6"].value == 1
+    assert left_sheet["G6"].value == 1
+    assert left_sheet["AH6"].value == 10
+    left_names = [
+        left_sheet.cell(row, col).value
+        for row in range(1, (left_sheet.max_row or 1) + 1)
+        for col in range(1, 4)
+    ]
+    assert "박알바" not in left_names
     parked = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 11})
     assert parked.status_code == 200
     parked_worker = next(item for item in parked.json()["workers"] if item["id"] == reported_body["id"])
