@@ -474,6 +474,23 @@ def _month_bounds(year: int, month: int) -> tuple[date, date, date, date]:
     return first, last, range_start, range_end
 
 
+@router.get("/monthly-costs")
+def monthly_costs(year: int, token: str, worker_id: int = 0):
+    months = []
+    for month in range(1, 13):
+        data = month_calendar(year, month, token)
+        chosen = [row for row in data["totals"] if not worker_id or row["worker_id"] == worker_id]
+        months.append({
+            "month": month,
+            "headcount": len(chosen),
+            "hours": round(sum(float(row["basic_hours"]) for row in chosen), 2),
+            "base_pay": sum(int(row["base_pay"]) for row in chosen),
+            "holiday_pay": sum(int(row["weekly_holiday_pay"]) for row in chosen),
+            "total_pay": sum(int(row["total_pay"]) for row in chosen),
+        })
+    return {"year": year, "worker_id": worker_id, "months": months}
+
+
 @router.get("/calendar")
 def month_calendar(year: int, month: int, token: str):
     _admin(token)

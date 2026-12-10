@@ -114,6 +114,52 @@ def test_weekly_holiday_follows_the_sheet_formula():
     assert small["employment_insurance"] == 0
 
 
+def test_monthly_costs_follow_the_selected_year_and_person(isolated_runtime):
+    _prepare(isolated_runtime["db"])
+    client = TestClient(app)
+    denied = client.get("/part-time/monthly-costs", params={"token": "staff-tok", "year": 2026})
+    assert denied.status_code == 403
+    daily = client.post(
+        "/part-time/workers",
+        params={"token": "admin-tok"},
+        json={"name": "일용알바", "resident_id": "900101-1234567", "hourly_wage": 10320},
+    )
+    lasting = client.post(
+        "/part-time/workers",
+        params={"token": "admin-tok"},
+        json={"name": "장기알바", "resident_id": "910101-2234567", "hourly_wage": 10320},
+    )
+    assert daily.status_code == 200 and lasting.status_code == 200
+    for work_date, hours, worker_id in (
+        ("2026-11-02", 8, daily.json()["id"]),
+        ("2026-11-03", 7, daily.json()["id"]),
+        ("2026-08-03", 5, lasting.json()["id"]),
+        ("2026-11-02", 5, lasting.json()["id"]),
+    ):
+        saved = client.put(
+            "/part-time/days",
+            params={"token": "admin-tok"},
+            json={"work_date": work_date, "entries": [{"worker_id": worker_id, "hours": hours, "start_time": "09:00"}]},
+        )
+        assert saved.status_code == 200, saved.text
+    costs = client.get("/part-time/monthly-costs", params={"token": "admin-tok", "year": 2026})
+    assert costs.status_code == 200, costs.text
+    months = costs.json()["months"]
+    assert [row["month"] for row in months] == list(range(1, 13))
+    assert months[10]["total_pay"] == 237360
+    assert months[10]["base_pay"] == 206400
+    assert months[10]["holiday_pay"] == 30960
+    assert months[7]["total_pay"] == 51600
+    assert months[0]["total_pay"] == 0
+    one = client.get(
+        "/part-time/monthly-costs",
+        params={"token": "admin-tok", "year": 2026, "worker_id": daily.json()["id"]},
+    )
+    assert one.status_code == 200, one.text
+    assert one.json()["months"][10]["total_pay"] == 185760
+    assert one.json()["months"][7]["total_pay"] == 0
+
+
 def test_fifteen_hours_uses_daily_tax_and_three_months_adds_employment_insurance(isolated_runtime):
     _prepare(isolated_runtime["db"])
     client = TestClient(app)
