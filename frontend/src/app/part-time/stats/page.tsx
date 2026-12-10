@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bar, BarChart, CartesianGrid, Cell, Tooltip, XAxis, YAxis } from 'recharts';
 import { Alert } from '@/components/Alert';
 import { Card } from '@/components/Card';
 import { Loading } from '@/components/Loading';
@@ -8,7 +9,80 @@ import PageHeader from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { API, CalendarData, apiError, canManagePartTime, hoursText, won } from '../model';
 
+interface MonthCost {
+  month: number;
+  headcount: number;
+  hours: number;
+  base_pay: number;
+  holiday_pay: number;
+  total_pay: number;
+}
+
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+
+function YearCostChart({ months, month, onPick }: { months: MonthCost[]; month: number; onPick: (month: number) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+
+  useEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    const apply = () => {
+      const next = Math.floor(node.getBoundingClientRect().width);
+      if (next > 0) setWidth(next);
+    };
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={box} style={{ width: '100%', height: 280, minWidth: 0 }}>
+      {width > 0 && (
+        <BarChart
+          width={width}
+          height={280}
+          data={months.map((row) => ({ ...row, label: `${row.month}월` }))}
+          margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+          onClick={(state) => {
+            const next = Number(state?.activePayload?.[0]?.payload?.month || 0);
+            if (next) onPick(next);
+          }}
+        >
+          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
+          <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+          <YAxis tickFormatter={(value: number) => (value >= 10000 ? `${Math.round(value / 10000)}만` : String(value))} tick={{ fontSize: 12 }} width={48} />
+          <Tooltip
+            cursor={{ fill: 'rgba(37, 99, 235, 0.08)' }}
+            content={({ active, payload }) => {
+              const row = payload?.[0]?.payload as MonthCost | undefined;
+              if (!active || !row) return null;
+              return (
+                <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, padding: '0.5rem 0.7rem', fontSize: '0.85rem' }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>{row.month}월</div>
+                  <div>근무수당 {won(row.base_pay)}</div>
+                  <div>주휴수당 {won(row.holiday_pay)}</div>
+                  <div>합계 {won(row.total_pay)}</div>
+                </div>
+              );
+            }}
+          />
+          <Bar dataKey="base_pay" stackId="cost" name="근무수당">
+            {months.map((row) => (
+              <Cell key={`base-${row.month}`} fill={row.month === month ? '#1d4ed8' : '#60a5fa'} />
+            ))}
+          </Bar>
+          <Bar dataKey="holiday_pay" stackId="cost" name="주휴수당" radius={[4, 4, 0, 0]}>
+            {months.map((row) => (
+              <Cell key={`holiday-${row.month}`} fill={row.month === month ? '#1e3a8a' : '#bfdbfe'} />
+            ))}
+          </Bar>
+        </BarChart>
+      )}
+    </div>
+  );
+}
 
 export default function PartTimeStatsPage() {
   const now = new Date();
@@ -17,6 +91,7 @@ export default function PartTimeStatsPage() {
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [workerId, setWorkerId] = useState(0);
   const [calendar, setCalendar] = useState<CalendarData | null>(null);
+  const [months, setMonths] = useState<MonthCost[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,12 +108,28 @@ export default function PartTimeStatsPage() {
     setCalendar(await res.json());
   }, []);
 
+  const loadYear = useCallback(async (nextYear: number, personId: number) => {
+    const token = localStorage.getItem('token') || '';
+    const person = personId ? `&worker_id=${personId}` : '';
+    const res = await fetch(`${API}/part-time/monthly-costs?token=${encodeURIComponent(token)}&year=${nextYear}${person}`);
+    if (!res.ok) {
+      setError(await apiError(res));
+      return;
+    }
+    const data = await res.json();
+    setMonths(data.months || []);
+  }, []);
+
   useEffect(() => {
     const allowedNow = canManagePartTime();
     setAllowed(allowedNow);
-    if (allowedNow) load(year, month);
-    else setLoading(false);
-  }, [load, year, month]);
+    if (!allowedNow) {
+      setLoading(false);
+      return;
+    }
+    load(year, month);
+    loadYear(year, workerId);
+  }, [load, loadYear, year, month, workerId]);
 
   function shiftMonth(delta: number) {
     const next = new Date(year, month - 1 + delta, 1);
@@ -95,7 +186,7 @@ export default function PartTimeStatsPage() {
   }
 
   return (
-    <div>
+    <div style={{ minWidth: 0, maxWidth: '100%' }}>
       <PageHeader title="비용 통계" subtitle="사람별, 날짜별 근무 비용입니다." />
       {error && <Alert type="error" message={error} onClose={() => setError(null)} />}
       <Card style={{ marginBottom: '1rem' }}>
@@ -112,6 +203,18 @@ export default function PartTimeStatsPage() {
               ))}
             </select>
           </label>
+        </div>
+      </Card>
+
+      <Card title={`${year}년 월별 비용`} style={{ marginBottom: '1rem' }}>
+        <p style={{ margin: '0 0 0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>
+          막대는 근무수당과 주휴수당을 더한 합계입니다. 막대를 누르면 그달 상세로 바뀝니다. 진한 색이 {month}월입니다.
+        </p>
+        {months.length === 0 ? <Loading text="연간 비용을 불러오는 중..." /> : <YearCostChart months={months} month={month} onPick={setMonth} />}
+        <div style={{ display: 'flex', gap: '1rem', marginTop: '0.75rem', color: '#374151', fontSize: '0.8rem' }}>
+          <span><span style={{ display: 'inline-block', width: 10, height: 10, background: '#60a5fa', marginRight: 6 }} />근무수당</span>
+          <span><span style={{ display: 'inline-block', width: 10, height: 10, background: '#bfdbfe', marginRight: 6 }} />주휴수당</span>
+          <span>올해 합계 {won(months.reduce((sum, row) => sum + row.total_pay, 0))}</span>
         </div>
       </Card>
 
