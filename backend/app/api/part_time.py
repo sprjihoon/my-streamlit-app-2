@@ -16,6 +16,7 @@ from backend.app.services.part_time.calendar_actions import normalize_clock, shi
 from backend.app.services.part_time.excel import render_part_time_xlsx
 from backend.app.services.part_time.wage_ledger import render_part_time_wage_ledger_xlsx
 from backend.app.services.part_time.slip_pdf import render_part_time_slips_pdf
+from backend.app.services.part_time.early_2026 import early_2026_people
 from backend.app.services.part_time.october_2026 import OCTOBER_2026_START, october_2026_people
 from logic.db import get_connection
 
@@ -64,6 +65,7 @@ def ensure_part_time_tables() -> None:
             con.execute("ALTER TABLE part_time_workers ADD COLUMN exclude_from_excel INTEGER NOT NULL DEFAULT 0")
         _seed_october_2026(con)
         _fill_worker_profiles(con)
+        _seed_early_2026(con)
         con.commit()
 
 
@@ -117,6 +119,63 @@ def _seed_october_2026(con) -> None:
                     updated_at = excluded.updated_at
                 """,
                 (worker_id, f"2026-10-{int(day):02d}", float(hours), OCTOBER_2026_START, stamp),
+            )
+
+
+def _seed_early_2026(con) -> None:
+    """1월부터 9월 일일근무시간을 넣는다. 같은 날 기록이 있으면 그대로 둔다."""
+    stamp = _now()
+    wage = minimum_wage(2026)
+    for person in early_2026_people():
+        try:
+            resident_id = _normalize_rrn(person["resident_id"])
+        except HTTPException:
+            continue
+        name = (person.get("name") or "").strip()
+        phone = _phone(person.get("phone") or "")
+        bank_name = (person.get("bank_name") or "").strip()
+        account_number = str(person.get("account_number") or "").strip()
+        row = con.execute(
+            """
+            SELECT id, phone, bank_name, account_number
+            FROM part_time_workers
+            WHERE resident_id = ?
+            ORDER BY active DESC, id LIMIT 1
+            """,
+            (resident_id,),
+        ).fetchone()
+        if row:
+            worker_id = row[0]
+            new_phone = (row[1] or "").strip() or phone
+            new_bank = (row[2] or "").strip() or bank_name
+            new_account = (row[3] or "").strip() or account_number
+            if (new_phone, new_bank, new_account) != ((row[1] or "").strip(), (row[2] or "").strip(), (row[3] or "").strip()):
+                con.execute(
+                    """
+                    UPDATE part_time_workers
+                    SET phone = ?, bank_name = ?, account_number = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_phone, new_bank, new_account, stamp, worker_id),
+                )
+        else:
+            cur = con.execute(
+                """
+                INSERT INTO part_time_workers
+                    (name, resident_id, reported, hourly_wage, active, phone, bank_name, account_number, created_at, updated_at)
+                VALUES (?, ?, 1, ?, 1, ?, ?, ?, ?, ?)
+                """,
+                (name, resident_id, wage, phone, bank_name, account_number, stamp, stamp),
+            )
+            worker_id = cur.lastrowid
+        for work_date, hours, start_time in person["shifts"]:
+            con.execute(
+                """
+                INSERT INTO part_time_hours (worker_id, work_date, hours, start_time, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(worker_id, work_date) DO NOTHING
+                """,
+                (worker_id, work_date, float(hours), start_time, stamp),
             )
 
 

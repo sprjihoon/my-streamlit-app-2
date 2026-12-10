@@ -658,6 +658,34 @@ def test_part_time_permission_lets_a_non_admin_open_the_ledger(isolated_runtime)
     assert admin_calendar.status_code == 200
 
 
+def test_january_through_september_hours_are_seeded_without_overwriting(isolated_runtime):
+    _prepare(isolated_runtime["db"])
+    client = TestClient(app)
+    january = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 1})
+    assert january.status_code == 200, january.text
+    body = january.json()
+    assert sum(len(items) for items in body["days"].values()) == 66
+    first = next(item for item in body["days"]["2026-01-02"] if item["name"] == "전은정")
+    assert first["hours"] == 9
+    assert first["start_time"] == "10:00"
+    assert first["end_time"] == "19:00"
+    kwon = next(item for item in body["workers"] if item["name"] == "권혜경")
+    assert kwon["phone"] == "010-7799-7739"
+    jeon = next(item for item in body["workers"] if item["name"] == "전은정")
+    edited = client.put(
+        "/part-time/days",
+        params={"token": "admin-tok"},
+        json={"work_date": "2026-01-02", "entries": [{"worker_id": jeon["id"], "hours": 4, "start_time": "11:00"}]},
+    )
+    assert edited.status_code == 200, edited.text
+    from backend.app.api.part_time import ensure_part_time_tables
+    ensure_part_time_tables()
+    again = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 1})
+    kept = next(item for item in again.json()["days"]["2026-01-02"] if item["name"] == "전은정")
+    assert kept["hours"] == 4
+    assert kept["start_time"] == "11:00"
+
+
 def test_october_2026_is_seeded_from_the_given_workbook(isolated_runtime):
     _prepare(isolated_runtime["db"])
     client = TestClient(app)
@@ -666,8 +694,9 @@ def test_october_2026_is_seeded_from_the_given_workbook(isolated_runtime):
     body = calendar.json()
     names = [item["name"] for item in body["workers"] if item["active"]]
     assert names == [
-        "김수영", "김순화", "김정미", "문정숙", "박희숙", "복진해", "설희",
-        "손아현", "이행자", "정현소", "조여진", "지영주", "최윤영", "황보화",
+        "권혜경", "김수영", "김순화", "김영미", "김정미", "문정숙", "박진희", "박희숙", "백은주",
+        "복진해", "설희", "손아현", "윤혜준", "이가희", "이행자", "전은정", "정현소", "조여진",
+        "지영주", "최미희", "최윤영", "최진희", "황보화",
     ]
     cho_profile = next(item for item in body["workers"] if item["name"] == "조여진")
     assert cho_profile["resident_id"] == "050704-3******"
