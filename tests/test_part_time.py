@@ -681,9 +681,46 @@ def test_january_through_september_hours_are_seeded_without_overwriting(isolated
     from backend.app.api.part_time import ensure_part_time_tables
     ensure_part_time_tables()
     again = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 1})
-    kept = next(item for item in again.json()["days"]["2026-01-02"] if item["name"] == "전은정")
-    assert kept["hours"] == 4
-    assert kept["start_time"] == "11:00"
+    kept_rows = [item for item in again.json()["days"]["2026-01-02"] if item["name"] == "전은정"]
+    assert len(kept_rows) == 1
+    assert kept_rows[0]["hours"] == 4
+    assert kept_rows[0]["start_time"] == "11:00"
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute(
+            """
+            INSERT INTO part_time_workers
+                (name, resident_id, reported, hourly_wage, active, created_at, updated_at)
+            VALUES ('전은정', '780102-1111111', 1, 10320, 1, '', '')
+            """
+        )
+        duplicate_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+        con.execute(
+            """
+            INSERT INTO part_time_hours (worker_id, work_date, hours, start_time, updated_at)
+            VALUES (?, '2026-01-02', 9, '10:00', '')
+            """,
+            (duplicate_id,),
+        )
+        con.execute(
+            """
+            INSERT INTO part_time_hours (worker_id, work_date, hours, start_time, updated_at)
+            VALUES (?, '2026-10-06', 7, '10:00', '')
+            """,
+            (jeon["id"],),
+        )
+        con.commit()
+    ensure_part_time_tables()
+    merged = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 1})
+    assert len([item for item in merged.json()["days"]["2026-01-02"] if item["name"] == "전은정"]) == 1
+    assert len([item for item in merged.json()["workers"] if item["name"] == "전은정"]) == 1
+    october = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 10})
+    october_names = [
+        item["name"]
+        for items in october.json()["days"].values()
+        for item in items
+    ]
+    assert "전은정" not in october_names
+    assert all(person["name"] != "전은정" for week in october.json()["weeks"] for person in week["workers"])
 
 
 def test_october_2026_is_seeded_from_the_given_workbook(isolated_runtime):
@@ -695,7 +732,7 @@ def test_october_2026_is_seeded_from_the_given_workbook(isolated_runtime):
     names = [item["name"] for item in body["workers"] if item["active"]]
     assert names == [
         "권혜경", "김수영", "김순화", "김영미", "김정미", "문정숙", "박진희", "박희숙", "백은주",
-        "복진해", "설희", "손아현", "윤혜준", "이가희", "이행자", "전은정", "정현소", "조여진",
+        "복진해", "설희", "손아현", "윤혜준", "이가희", "이행자", "정현소", "조여진",
         "지영주", "최미희", "최윤영", "최진희", "황보화",
     ]
     cho_profile = next(item for item in body["workers"] if item["name"] == "조여진")

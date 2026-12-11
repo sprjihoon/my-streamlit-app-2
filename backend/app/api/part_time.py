@@ -66,6 +66,7 @@ def ensure_part_time_tables() -> None:
         _seed_october_2026(con)
         _fill_worker_profiles(con)
         _seed_early_2026(con)
+        _collapse_jeon_eunjeong(con)
         con.commit()
 
 
@@ -177,6 +178,56 @@ def _seed_early_2026(con) -> None:
                 """,
                 (worker_id, work_date, float(hours), start_time, stamp),
             )
+
+
+_JEON_NAME = "전은정"
+_JEON_RESIDENT_ID = "780102-2675719"
+_JEON_REGULAR_FROM = "2026-10-01"
+
+
+def _collapse_jeon_eunjeong(con) -> None:
+    """전은정은 1~9월 한 명만 남긴다. 10월부터는 정규직이라 아르바이트 기록은 두지 않는다."""
+    rows = con.execute(
+        """
+        SELECT id, resident_id
+        FROM part_time_workers
+        WHERE TRIM(name) = ? OR resident_id = ?
+        ORDER BY id
+        """,
+        (_JEON_NAME, _JEON_RESIDENT_ID),
+    ).fetchall()
+    if not rows:
+        return
+    keep = next((row for row in rows if row[1] == _JEON_RESIDENT_ID), rows[0])
+    keep_id = keep[0]
+    if keep[1] != _JEON_RESIDENT_ID:
+        con.execute(
+            "UPDATE part_time_workers SET resident_id = ? WHERE id = ?",
+            (_JEON_RESIDENT_ID, keep_id),
+        )
+    for other_id, _resident in rows:
+        if other_id == keep_id:
+            continue
+        con.execute(
+            """
+            INSERT INTO part_time_hours (worker_id, work_date, hours, start_time, updated_at)
+            SELECT ?, work_date, hours, start_time, updated_at
+            FROM part_time_hours
+            WHERE worker_id = ?
+              AND work_date NOT IN (SELECT work_date FROM part_time_hours WHERE worker_id = ?)
+            """,
+            (keep_id, other_id, keep_id),
+        )
+        con.execute("DELETE FROM part_time_hours WHERE worker_id = ?", (other_id,))
+        con.execute("DELETE FROM part_time_workers WHERE id = ?", (other_id,))
+    con.execute(
+        "DELETE FROM part_time_hours WHERE worker_id = ? AND work_date >= ?",
+        (keep_id, _JEON_REGULAR_FROM),
+    )
+    con.execute(
+        "UPDATE part_time_workers SET active = 0, updated_at = ? WHERE id = ?",
+        (_now(), keep_id),
+    )
 
 
 def _fill_worker_profiles(con) -> None:
@@ -607,6 +658,8 @@ def month_calendar(year: int, month: int, token: str):
             while day <= sunday:
                 basic += hours.get((worker["id"], day.isoformat()), 0.0)
                 day += timedelta(days=1)
+            if worker["name"].strip() == _JEON_NAME and sunday.isoformat() >= _JEON_REGULAR_FROM:
+                continue
             if worker.get("exclude_from_excel"):
                 holiday_hours, holiday_pay = 0.0, 0
             else:
