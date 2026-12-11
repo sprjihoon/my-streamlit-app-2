@@ -953,6 +953,18 @@ td {
   font-size: 13px;
 }
 
+.part-time-stats-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.part-time-stats-table th,
+.part-time-stats-table td {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 .cell-num {
   text-align: right;
   font-variant-numeric: tabular-nums;

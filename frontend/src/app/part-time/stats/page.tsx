@@ -28,7 +28,7 @@ function YearCostChart({ months, month, onPick }: { months: MonthCost[]; month: 
     const node = box.current;
     if (!node) return;
     const apply = () => {
-      const next = Math.floor(node.getBoundingClientRect().width);
+      const next = Math.floor(node.clientWidth);
       if (next > 0) setWidth(next);
     };
     apply();
@@ -38,7 +38,7 @@ function YearCostChart({ months, month, onPick }: { months: MonthCost[]; month: 
   }, []);
 
   return (
-    <div ref={box} style={{ width: '100%', height: 280, minWidth: 0 }}>
+    <div ref={box} style={{ width: '100%', height: 280, minWidth: 0, overflowX: 'clip' }}>
       {width > 0 && (
         <BarChart
           width={width}
@@ -186,7 +186,7 @@ export default function PartTimeStatsPage() {
   }
 
   return (
-    <div style={{ minWidth: 0, maxWidth: '100%' }}>
+    <div className="part-time-stats" style={{ minWidth: 0, maxWidth: '100%', overflowX: 'clip' }}>
       <PageHeader title="비용 통계" subtitle="사람별, 날짜별 근무 비용입니다." />
       {error && <Alert type="error" message={error} onClose={() => setError(null)} />}
       <Card style={{ marginBottom: '1rem' }}>
@@ -211,7 +211,7 @@ export default function PartTimeStatsPage() {
           막대는 근무수당과 주휴수당을 더한 합계입니다. 막대를 누르면 그달 상세로 바뀝니다. 진한 색이 {month}월입니다.
         </p>
         {months.length === 0 ? <Loading text="연간 비용을 불러오는 중..." /> : <YearCostChart months={months} month={month} onPick={setMonth} />}
-        <div style={{ display: 'flex', gap: '1rem', marginTop: '0.75rem', color: '#374151', fontSize: '0.8rem' }}>
+        <div style={{ display: 'flex', gap: '1rem', marginTop: '0.75rem', color: '#374151', fontSize: '0.8rem', flexWrap: 'wrap' }}>
           <span><span style={{ display: 'inline-block', width: 10, height: 10, background: '#60a5fa', marginRight: 6 }} />근무수당</span>
           <span><span style={{ display: 'inline-block', width: 10, height: 10, background: '#bfdbfe', marginRight: 6 }} />주휴수당</span>
           <span>올해 합계 {won(months.reduce((sum, row) => sum + row.total_pay, 0))}</span>
@@ -237,8 +237,7 @@ export default function PartTimeStatsPage() {
 
           <Card title="개인별 총계" style={{ marginBottom: '1rem' }}>
             {people.length === 0 ? <p style={{ margin: 0, color: '#6b7280' }}>이 조건의 근무가 없습니다.</p> : (
-              <div style={{ overflowX: 'auto' }}>
-                <table>
+              <table className="part-time-stats-table">
                   <thead>
                     <tr>{['이름', '시급', '근무시간', '근무수당', '주휴시간', '주휴수당', '합계'].map((head) => <th key={head}>{head}</th>)}</tr>
                   </thead>
@@ -256,14 +255,12 @@ export default function PartTimeStatsPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
             )}
           </Card>
 
           <Card title="일별 총계">
             {days.length === 0 ? <p style={{ margin: 0, color: '#6b7280' }}>이 조건의 근무가 없습니다.</p> : (
-              <div style={{ overflowX: 'auto' }}>
-                <table>
+              <table className="part-time-stats-table">
                   <thead>
                     <tr>{['날짜', '인원', '일한 사람', '근무시간', '근무수당', '주휴수당', '합계'].map((head) => <th key={head}>{head}</th>)}</tr>
                   </thead>
@@ -281,7 +278,6 @@ export default function PartTimeStatsPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
             )}
           </Card>
         </>
