@@ -721,6 +721,13 @@ def test_january_through_september_hours_are_seeded_without_overwriting(isolated
     ]
     assert "전은정" not in october_names
     assert all(person["name"] != "전은정" for week in october.json()["weeks"] for person in week["workers"])
+    may = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 5})
+    may_names = [item["name"] for items in may.json()["days"].values() for item in items]
+    assert "윤혜준" in may_names
+    june = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 6})
+    june_names = [item["name"] for items in june.json()["days"].values() for item in items]
+    assert "윤혜준" not in june_names
+    assert all(person["name"] != "윤혜준" for week in june.json()["weeks"] for person in week["workers"])
 
 
 def test_october_2026_is_seeded_from_the_given_workbook(isolated_runtime):
@@ -732,7 +739,7 @@ def test_october_2026_is_seeded_from_the_given_workbook(isolated_runtime):
     names = [item["name"] for item in body["workers"] if item["active"]]
     assert names == [
         "권혜경", "김수영", "김순화", "김영미", "김정미", "문정숙", "박진희", "박희숙", "백은주",
-        "복진해", "설희", "손아현", "윤혜준", "이가희", "이행자", "정현소", "조여진",
+        "복진해", "설희", "손아현", "이가희", "이행자", "정현소", "조여진",
         "지영주", "최미희", "최윤영", "최진희", "황보화",
     ]
     cho_profile = next(item for item in body["workers"] if item["name"] == "조여진")

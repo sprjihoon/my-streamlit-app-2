@@ -67,6 +67,7 @@ def ensure_part_time_tables() -> None:
         _fill_worker_profiles(con)
         _seed_early_2026(con)
         _collapse_jeon_eunjeong(con)
+        _drop_hours_after_regular_employment(con)
         con.commit()
 
 
@@ -169,7 +170,10 @@ def _seed_early_2026(con) -> None:
                 (name, resident_id, wage, phone, bank_name, account_number, stamp, stamp),
             )
             worker_id = cur.lastrowid
+        regular_from = _REGULAR_FROM.get(name)
         for work_date, hours, start_time in person["shifts"]:
+            if regular_from and work_date >= regular_from:
+                continue
             con.execute(
                 """
                 INSERT INTO part_time_hours (worker_id, work_date, hours, start_time, updated_at)
@@ -183,6 +187,10 @@ def _seed_early_2026(con) -> None:
 _JEON_NAME = "전은정"
 _JEON_RESIDENT_ID = "780102-2675719"
 _JEON_REGULAR_FROM = "2026-10-01"
+_REGULAR_FROM = {
+    _JEON_NAME: _JEON_REGULAR_FROM,
+    "윤혜준": "2026-06-01",
+}
 
 
 def _collapse_jeon_eunjeong(con) -> None:
@@ -228,6 +236,25 @@ def _collapse_jeon_eunjeong(con) -> None:
         "UPDATE part_time_workers SET active = 0, updated_at = ? WHERE id = ?",
         (_now(), keep_id),
     )
+
+
+def _drop_hours_after_regular_employment(con) -> None:
+    """정규직으로 바뀐 달부터는 아르바이트 근무 기록을 두지 않는다."""
+    stamp = _now()
+    for name, start in _REGULAR_FROM.items():
+        rows = con.execute(
+            "SELECT id FROM part_time_workers WHERE TRIM(name) = ?",
+            (name,),
+        ).fetchall()
+        for (worker_id,) in rows:
+            con.execute(
+                "DELETE FROM part_time_hours WHERE worker_id = ? AND work_date >= ?",
+                (worker_id, start),
+            )
+            con.execute(
+                "UPDATE part_time_workers SET active = 0, updated_at = ? WHERE id = ?",
+                (stamp, worker_id),
+            )
 
 
 def _fill_worker_profiles(con) -> None:
@@ -658,7 +685,8 @@ def month_calendar(year: int, month: int, token: str):
             while day <= sunday:
                 basic += hours.get((worker["id"], day.isoformat()), 0.0)
                 day += timedelta(days=1)
-            if worker["name"].strip() == _JEON_NAME and sunday.isoformat() >= _JEON_REGULAR_FROM:
+            regular_from = _REGULAR_FROM.get(worker["name"].strip())
+            if regular_from and sunday.isoformat() >= regular_from:
                 continue
             if worker.get("exclude_from_excel"):
                 holiday_hours, holiday_pay = 0.0, 0
