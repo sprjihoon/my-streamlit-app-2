@@ -118,6 +118,7 @@ export const NAV_GROUPS: {
     items: [
       { href: '/leave', label: '연월차 관리', icon: <CalendarDays {...IC} /> },
       { href: '/leave/calendar', label: '연차 달력', icon: <Calendar {...IC} /> },
+      { href: '/leave/stats', label: '연월차 통계', icon: <BarChart2 {...IC} />, adminOnly: true },
       { href: '/receipts', label: '영수증 처리', icon: <Receipt {...IC} /> },
       { href: '/certificates', label: '증명서 발급', icon: <BadgeCheck {...IC} /> },
       { href: '/payroll-slips', label: '급여명세서', icon: <Receipt {...IC} />, workerOnly: true },

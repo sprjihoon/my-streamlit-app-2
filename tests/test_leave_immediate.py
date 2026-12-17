@@ -8,13 +8,17 @@ import pytest
 from fastapi import HTTPException
 
 from backend.app.api.leave import (
+    AdminDayLeave,
     LeaveRequestCreate,
+    add_leave_on_day,
     bot_apply_leave,
     confirm_leave_on_calendar,
     create_leave_request,
     ensure_leave_tables,
     get_leave_calendar,
     get_leave_summary_data,
+    leave_stats,
+    remove_admin_leave,
 )
 
 
@@ -210,3 +214,49 @@ def test_existing_pending_request_stays_pending_until_admin_confirms(isolated_ru
     summary = get_leave_summary_data(ids["staff_id"])
     assert summary["used_hours"] == 3.5
     assert summary["pending_hours"] == 0
+
+
+def test_admin_puts_missed_leave_on_a_workday_and_stats_count_it(isolated_runtime):
+    ids = _seed(isolated_runtime["db"])
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute("UPDATE users SET is_admin=1 WHERE user_id=?", (ids["boss_id"],))
+        con.execute("INSERT INTO sessions (token, user_id) VALUES ('tok-admin', ?)", (ids["boss_id"],))
+        con.commit()
+
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(add_leave_on_day(AdminDayLeave(user_id=ids["staff_id"], work_date="2026-10-21"), "tok-staff"))
+    assert denied.value.status_code == 403
+
+    with pytest.raises(HTTPException) as weekend:
+        asyncio.run(add_leave_on_day(AdminDayLeave(user_id=ids["staff_id"], work_date="2026-10-24"), "tok-admin"))
+    assert weekend.value.status_code == 400
+
+    added = asyncio.run(add_leave_on_day(
+        AdminDayLeave(user_id=ids["staff_id"], work_date="2026-10-21", leave_type="연차"),
+        "tok-admin",
+    ))
+    assert added["status"] == "approved"
+    summary = get_leave_summary_data(ids["staff_id"])
+    assert summary["used_hours"] == 7
+
+    with pytest.raises(HTTPException) as overlap:
+        asyncio.run(add_leave_on_day(
+            AdminDayLeave(user_id=ids["staff_id"], work_date="2026-10-21", leave_type="반차(오전)"),
+            "tok-admin",
+        ))
+    assert overlap.value.status_code == 400
+
+    stats = asyncio.run(leave_stats("tok-admin", 2026))
+    october = stats["months"][9]
+    assert october["days"] == 1
+    person = next(item for item in stats["people"] if item["user_id"] == ids["staff_id"])
+    assert person["used_days"] == 1
+    assert person["months"][9] == 1
+    assert person["quarters"][3] == 1
+    assert person["year_days"] == 1
+    assert stats["quarters"][3]["days"] == 1
+
+    removed = asyncio.run(remove_admin_leave(added["request_id"], "tok-admin"))
+    assert removed["success"] is True
+    summary = get_leave_summary_data(ids["staff_id"])
+    assert summary["used_hours"] == 0

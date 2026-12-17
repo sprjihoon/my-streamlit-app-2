@@ -1454,20 +1454,19 @@ async def get_leave_calendar(token: str, year: int, month: int):
         ).fetchone()
         if not session:
             raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+        admin_row = con.execute(
+            "SELECT is_admin FROM users WHERE user_id = ?",
+            (session[0],),
+        ).fetchone()
+        is_admin = bool(admin_row and admin_row[0])
 
         month_start = f"{year}-{month:02d}-01"
         import calendar as cal
         last_day = cal.monthrange(year, month)[1]
         month_end = f"{year}-{month:02d}-{last_day:02d}"
 
-        admin_row = con.execute(
-            "SELECT u.is_admin FROM sessions s JOIN users u ON s.user_id = u.user_id WHERE s.token = ?",
-            (token,),
-        ).fetchone()
-        is_admin = bool(admin_row and admin_row[0])
-
         rows = con.execute(
-            """SELECT r.id, r.start_date, r.end_date, r.leave_type, r.hours_requested,
+            """SELECT r.id, r.user_id, r.start_date, r.end_date, r.leave_type, r.hours_requested,
                       u.nickname, u.department, u.position, r.status
                FROM leave_requests r
                JOIN users u ON r.user_id = u.user_id
@@ -1476,6 +1475,7 @@ async def get_leave_calendar(token: str, year: int, month: int):
                ORDER BY u.department, u.nickname""",
             (month_start, month_end)
         ).fetchall()
+        staff = _leave_staff(con) if is_admin else []
 
         # 공휴일 목록
         holidays = con.execute(
@@ -1485,23 +1485,26 @@ async def get_leave_calendar(token: str, year: int, month: int):
 
     # 날짜별로 그룹화
     day_map: dict = {}
-    for request_id, start_str, end_str, leave_type, hours, nickname, dept, pos, status in rows:
+    for request_id, user_id, start_str, end_str, leave_type, hours, nickname, dept, pos, status in rows:
         start = date.fromisoformat(start_str)
         end = date.fromisoformat(end_str)
         cur = start
         while cur <= end:
-            if cur.month == month:
+            if cur.year == year and cur.month == month:
                 day_key = cur.isoformat()
                 if day_key not in day_map:
                     day_map[day_key] = []
                 day_map[day_key].append({
                     "request_id": request_id,
+                    "user_id": user_id,
                     "nickname": nickname,
                     "department": dept,
                     "position": pos,
                     "leave_type": leave_type,
                     "hours": hours,
                     "status": status,
+                    "start_date": start_str,
+                    "end_date": end_str,
                 })
             cur += timedelta(days=1)
 
@@ -1511,6 +1514,7 @@ async def get_leave_calendar(token: str, year: int, month: int):
         "is_admin": is_admin,
         "days": day_map,
         "holidays": {h[0]: h[1] for h in holidays},
+        "staff": staff,
     }
 
 
@@ -1550,6 +1554,269 @@ async def confirm_leave_on_calendar(request_id: int, token: str):
         con.commit()
 
     return {"success": True, "request_id": request_id, "status": "approved", "message": "연차 신청을 확정했습니다."}
+
+
+_DAY_TYPES = ("연차", "반차(오전)", "반차(오후)")
+
+
+class AdminDayLeave(BaseModel):
+    user_id: int
+    work_date: str
+    leave_type: str = "연차"
+    reason: str = ""
+
+
+class AdminLeaveType(BaseModel):
+    leave_type: str
+
+
+def _leave_staff(con) -> list:
+    sql = """
+        SELECT user_id, nickname, department, resigned_on
+        FROM users
+        WHERE leave_exempt = 0 AND join_date IS NOT NULL AND trim(join_date) != ''
+        ORDER BY nickname
+    """
+    try:
+        rows = con.execute(sql).fetchall()
+    except Exception:
+        rows = con.execute(
+            """
+            SELECT user_id, nickname, department, ''
+            FROM users
+            WHERE leave_exempt = 0 AND join_date IS NOT NULL AND trim(join_date) != ''
+            ORDER BY nickname
+            """
+        ).fetchall()
+    return [
+        {"user_id": row[0], "nickname": row[1] or "", "department": row[2] or ""}
+        for row in rows
+        if not (row[3] or "").strip()
+    ]
+
+
+def _require_leave_admin(con, token: str):
+    session = con.execute(
+        "SELECT user_id FROM sessions WHERE token = ?",
+        (token,),
+    ).fetchone()
+    if not session:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    user = con.execute(
+        "SELECT user_id, is_admin, nickname FROM users WHERE user_id = ?",
+        (session[0],),
+    ).fetchone()
+    if not user or not user[1]:
+        raise HTTPException(status_code=403, detail="관리자 권한이 필요합니다.")
+    return user
+
+
+def _holiday_dates(con) -> set:
+    try:
+        return {row[0] for row in con.execute("SELECT date FROM holidays").fetchall()}
+    except Exception:
+        return set()
+
+
+def _assert_workday(con, day: date) -> None:
+    if day.weekday() >= 5:
+        raise HTTPException(status_code=400, detail="주말에는 연차를 넣지 않습니다.")
+    if day.isoformat() in _holiday_dates(con):
+        raise HTTPException(status_code=400, detail="공휴일에는 연차를 넣지 않습니다.")
+
+
+def _assert_no_overlap(con, user_id: int, day: str, leave_type: str, ignore_id: int = 0) -> None:
+    rows = con.execute(
+        """
+        SELECT id, leave_type FROM leave_requests
+        WHERE user_id = ? AND status IN ('approved', 'pending', 'cancel_requested')
+          AND start_date <= ? AND end_date >= ? AND id != ?
+        """,
+        (user_id, day, day, ignore_id),
+    ).fetchall()
+    for _request_id, existing in rows:
+        if existing == "연차" or leave_type == "연차" or existing == leave_type:
+            raise HTTPException(status_code=400, detail="그 날짜에 이미 연차가 있습니다.")
+
+
+@router.post("/admin/day")
+async def add_leave_on_day(body: AdminDayLeave, token: str):
+    """관리자가 빠뜨린 연차를 그 날짜에 바로 넣는다."""
+    ensure_leave_tables()
+    if body.leave_type not in _DAY_TYPES:
+        raise HTTPException(status_code=400, detail="연차, 반차(오전), 반차(오후) 중에서 고르세요.")
+    try:
+        day = date.fromisoformat(body.work_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="날짜 형식이 올바르지 않습니다.")
+    day_text = day.isoformat()
+    with get_connection() as con:
+        actor = _require_leave_admin(con, token)
+        person = con.execute(
+            "SELECT nickname, join_date, leave_exempt FROM users WHERE user_id = ?",
+            (body.user_id,),
+        ).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="직원을 찾을 수 없습니다.")
+        if person[2]:
+            raise HTTPException(status_code=400, detail="연차 관리 대상이 아닙니다.")
+        if not (person[1] or "").strip():
+            raise HTTPException(status_code=400, detail="입사일이 없습니다.")
+        _assert_workday(con, day)
+        _assert_no_overlap(con, body.user_id, day_text, body.leave_type)
+        hours = count_leave_hours(day_text, day_text, body.leave_type, con)
+        reason = (body.reason or "").strip() or "관리자가 달력에서 넣음"
+        cur = con.execute(
+            """
+            INSERT INTO leave_requests
+              (user_id, leave_type, start_date, end_date, hours_requested, reason, status)
+            VALUES (?, ?, ?, ?, ?, ?, 'approved')
+            """,
+            (body.user_id, body.leave_type, day_text, day_text, hours, reason),
+        )
+        request_id = cur.lastrowid
+        con.commit()
+    add_log("연차 대신 입력", "leave", str(request_id), person[0], actor[2], f"{body.leave_type} {day_text}")
+    return {
+        "success": True,
+        "request_id": request_id,
+        "status": "approved",
+        "message": f"{person[0]} 님 {day_text} {body.leave_type}를 넣었습니다.",
+    }
+
+
+@router.put("/admin/requests/{request_id}")
+async def change_admin_leave_type(request_id: int, body: AdminLeaveType, token: str):
+    ensure_leave_tables()
+    if body.leave_type not in _DAY_TYPES:
+        raise HTTPException(status_code=400, detail="연차, 반차(오전), 반차(오후) 중에서 고르세요.")
+    with get_connection() as con:
+        _require_leave_admin(con, token)
+        row = con.execute(
+            "SELECT user_id, status, start_date, end_date FROM leave_requests WHERE id = ?",
+            (request_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="연차 신청을 찾을 수 없습니다.")
+        if row[1] not in ("approved", "pending"):
+            raise HTTPException(status_code=400, detail="확정되었거나 결재중인 신청만 고칠 수 있습니다.")
+        if row[2] != row[3]:
+            raise HTTPException(status_code=400, detail="여러 날 신청은 달력에서 종류만 바꾸지 않습니다.")
+        _assert_no_overlap(con, row[0], row[2], body.leave_type, request_id)
+        hours = count_leave_hours(row[2], row[3], body.leave_type, con)
+        con.execute(
+            "UPDATE leave_requests SET leave_type = ?, hours_requested = ?, updated_at = ? WHERE id = ?",
+            (body.leave_type, hours, datetime.now().isoformat(), request_id),
+        )
+        con.commit()
+    return {"success": True, "message": "연차 종류를 바꿨습니다."}
+
+
+@router.delete("/admin/requests/{request_id}")
+async def remove_admin_leave(request_id: int, token: str):
+    ensure_leave_tables()
+    now = datetime.now().isoformat()
+    with get_connection() as con:
+        actor = _require_leave_admin(con, token)
+        row = con.execute(
+            "SELECT status, leave_type, start_date, end_date FROM leave_requests WHERE id = ?",
+            (request_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="연차 신청을 찾을 수 없습니다.")
+        if row[0] == "cancelled":
+            raise HTTPException(status_code=400, detail="이미 빠진 신청입니다.")
+        con.execute(
+            """
+            UPDATE leave_requests
+            SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?, cancelled_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            ("관리자가 달력에서 뺌", actor[2], now, now, request_id),
+        )
+        con.commit()
+    return {"success": True, "message": "그 날짜 연차를 뺐습니다."}
+
+
+@router.get("/admin/stats")
+async def leave_stats(token: str, year: Optional[int] = None):
+    """관리자용 연월차 통계. 승인된 연차를 월별로 센다."""
+    ensure_leave_tables()
+    if year is None:
+        year = date.today().year
+    with get_connection() as con:
+        _require_leave_admin(con, token)
+        holidays = _holiday_dates(con)
+        rows = con.execute(
+            """
+            SELECT r.user_id, r.leave_type, r.start_date, r.end_date
+            FROM leave_requests r
+            WHERE r.status = 'approved' AND r.end_date >= ? AND r.start_date <= ?
+            """,
+            (f"{year}-01-01", f"{year}-12-31"),
+        ).fetchall()
+        users = con.execute(
+            """
+            SELECT user_id, nickname, department, position, join_date, leave_exempt
+            FROM users
+            ORDER BY department, nickname
+            """
+        ).fetchall()
+    months = [{"month": month, "days": 0.0, "count": 0} for month in range(1, 13)]
+    by_type: dict[str, float] = {}
+    used: dict[int, list[float]] = {}
+    for user_id, leave_type, start_str, end_str in rows:
+        start = date.fromisoformat(start_str)
+        end = date.fromisoformat(end_str)
+        bucket = used.setdefault(user_id, [0.0] * 12)
+        touched = set()
+        if leave_type in ("반차(오전)", "반차(오후)"):
+            units = [(start, 0.5)] if start.year == year else []
+        else:
+            units = []
+            cur = start
+            while cur <= end:
+                if cur.year == year:
+                    units.append((cur, 1.0))
+                cur += timedelta(days=1)
+        counted = 0.0
+        for cur, amount in units:
+            if cur.weekday() >= 5 or cur.isoformat() in holidays:
+                continue
+            months[cur.month - 1]["days"] += amount
+            bucket[cur.month - 1] += amount
+            touched.add(cur.month)
+            counted += amount
+        by_type[leave_type] = by_type.get(leave_type, 0) + counted
+        for month in touched:
+            months[month - 1]["count"] += 1
+    quarters = [
+        {"quarter": quarter, "days": sum(item["days"] for item in months[(quarter - 1) * 3:quarter * 3])}
+        for quarter in range(1, 5)
+    ]
+    people = []
+    for uid, nickname, dept, pos, join_date, exempt in users:
+        if exempt or not join_date:
+            continue
+        summary = get_leave_summary_data(uid, year)
+        if not summary or summary.get("exempt") or summary.get("no_join_date"):
+            continue
+        month_days = used.get(uid, [0.0] * 12)
+        quarter_days = [sum(month_days[(quarter - 1) * 3:quarter * 3]) for quarter in range(1, 5)]
+        summary["department"] = dept
+        summary["position"] = pos
+        summary["months"] = month_days
+        summary["quarters"] = quarter_days
+        summary["year_days"] = sum(month_days)
+        people.append(summary)
+    people.sort(key=lambda item: (-item["year_days"], item.get("nickname") or ""))
+    return {
+        "year": year,
+        "months": months,
+        "quarters": quarters,
+        "types": [{"leave_type": name, "days": days} for name, days in sorted(by_type.items())],
+        "people": people,
+    }
 
 
 # ─────────────────────────────────────

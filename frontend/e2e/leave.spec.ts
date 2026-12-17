@@ -81,6 +81,60 @@ test('admin confirms a pending leave from the calendar cell', async ({ page }) =
   await expect(page.getByText('연차 신청을 확정했습니다.')).toBeVisible();
 });
 
+test('admin opens the add dialog by clicking a weekday', async ({ page }) => {
+  await seedSession(page, ADMIN);
+  await installApi(page, ADMIN);
+  await page.route('http://localhost:8000/leave/calendar**', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    const url = new URL(route.request().url());
+    const year = Number(url.searchParams.get('year'));
+    const month = Number(url.searchParams.get('month'));
+    let day = 1;
+    while (new Date(year, month - 1, day).getDay() % 6 === 0) day += 1;
+    const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        year,
+        month,
+        is_admin: true,
+        holidays: {},
+        staff: [{ user_id: 4, nickname: '장명찬', department: '뷰티팀' }],
+        days: {
+          [date]: [{
+            request_id: 7,
+            user_id: 8,
+            nickname: '신윤미',
+            department: '패션팀',
+            position: '사원',
+            leave_type: '연차',
+            hours: 7,
+            status: 'approved',
+            start_date: date,
+            end_date: date,
+          }],
+        },
+      }),
+    });
+  });
+
+  const now = new Date();
+  let day = 1;
+  while (new Date(now.getFullYear(), now.getMonth(), day).getDay() % 6 === 0) day += 1;
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  await page.goto('/leave/calendar');
+  await page.getByRole('button', { name: '신윤미' }).click();
+  await expect(page.getByRole('heading', { name: new RegExp(`신윤미 ${date}`) })).toBeVisible();
+  await page.getByRole('button', { name: '닫기' }).click();
+  await page.getByText('추가', { exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: `${date} 연차 넣기` })).toBeVisible();
+  await expect(page.getByRole('button', { name: '넣기' })).toBeEnabled();
+});
+
 test('admin leave screen is available to an admin', async ({ page }) => {
   await seedSession(page, ADMIN);
   await installApi(page, ADMIN);
