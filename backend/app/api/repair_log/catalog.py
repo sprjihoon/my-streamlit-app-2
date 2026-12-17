@@ -36,6 +36,7 @@ class BarcodeCreate(BaseModel):
     상품코드: Optional[str] = None
     로케이션: Optional[str] = None
     상품명: Optional[str] = None
+    공급처상품명: Optional[str] = None
     출처: str = "manual"
 
 
@@ -49,6 +50,7 @@ class BarcodeUpdate(BaseModel):
     상품코드: Optional[str] = None
     로케이션: Optional[str] = None
     상품명: Optional[str] = None
+    공급처상품명: Optional[str] = None
 
 class WorkTypeBody(BaseModel):
     작업명: str
@@ -157,8 +159,10 @@ def _parse_barcode_rows(df: pd.DataFrame) -> List[dict]:
     barcode_idx = _find_col_idx(cols, "바코드")
     vendor_idx = _find_vendor_col_idx(cols)
     wholesale_idx = _find_wholesale_col_idx(cols)
-    short_name_idx = _find_col_idx(cols, "공급처 상품명", "제품명")
-    long_name_idx = _find_col_idx(cols, "상품명")
+    supplier_name_idx = _find_col_idx(cols, "공급처 상품명", "공급처상품명")
+    our_name_idx = _find_col_idx(cols, "상품명")
+    if our_name_idx is None:
+        our_name_idx = _find_col_idx(cols, "제품명")
     option_idx = _find_col_idx(cols, "공급처 옵션", "옵션")
     code_idx = _find_col_idx(cols, "상품코드")
     loc_idx = _find_col_idx(cols, "로케이션")
@@ -175,9 +179,10 @@ def _parse_barcode_rows(df: pd.DataFrame) -> List[dict]:
         barcode = _clean(r.iloc[barcode_idx])
         vendor = _clean_vendor(r.iloc[vendor_idx])
         wholesale = _clean_vendor(r.iloc[wholesale_idx]) if wholesale_idx is not None else None
-        short_name = _clean(r.iloc[short_name_idx]) if short_name_idx is not None else None
-        long_name = _clean(r.iloc[long_name_idx]) if long_name_idx is not None else None
-        product = short_name or long_name
+        our_name = _clean(r.iloc[our_name_idx]) if our_name_idx is not None else None
+        supplier_name = _clean(r.iloc[supplier_name_idx]) if supplier_name_idx is not None else None
+        # 제품명·상품명은 우리가 쓰는 이름. 공급처상품명은 장끼/도매처 이름.
+        product = our_name or supplier_name
         if not barcode or not vendor or not product:
             continue
         rows.append({
@@ -190,7 +195,8 @@ def _parse_barcode_rows(df: pd.DataFrame) -> List[dict]:
             "도매처연락처": _clean(r.iloc[sup_contact_idx]) if sup_contact_idx is not None else None,
             "상품코드": _clean(r.iloc[code_idx]) if code_idx is not None else None,
             "로케이션": _clean(r.iloc[loc_idx]) if loc_idx is not None else None,
-            "상품명": long_name,
+            "상품명": our_name,
+            "공급처상품명": supplier_name,
         })
     return rows
 
@@ -206,9 +212,9 @@ async def list_barcodes(
         where = "WHERE 1=1"
         params: list = []
         if q:
-            where += " AND (바코드 LIKE ? OR 제품명 LIKE ? OR 상품명 LIKE ? OR 옵션 LIKE ? OR 도매처 LIKE ?)"
+            where += " AND (바코드 LIKE ? OR 제품명 LIKE ? OR 상품명 LIKE ? OR 공급처상품명 LIKE ? OR 옵션 LIKE ? OR 도매처 LIKE ?)"
             like = f"%{q}%"
-            params.extend([like, like, like, like, like])
+            params.extend([like, like, like, like, like, like])
         if vendor:
             # 별칭 테이블에서 해당 vendor에 연결된 모든 업체명 수집
             vendor_names = [vendor]
@@ -234,7 +240,7 @@ async def list_barcodes(
 
         total = con.execute(f"SELECT COUNT(*) FROM repair_barcode {where}", params).fetchone()[0]
         rows = con.execute(
-            f"""SELECT 바코드, 업체명, 제품명, 옵션, 상품코드, 로케이션, 상품명, 출처, 저장시간, 도매처, 도매처주소, 도매처연락처
+            f"""SELECT 바코드, 업체명, 제품명, 옵션, 상품코드, 로케이션, 상품명, 출처, 저장시간, 도매처, 도매처주소, 도매처연락처, 공급처상품명
                 FROM repair_barcode {where}
                 ORDER BY 저장시간 DESC, 바코드
                 LIMIT ? OFFSET ?""",
@@ -248,14 +254,16 @@ async def list_barcodes(
 
     items = []
     for r in rows:
+        our_name = r[6] or r[2]
         items.append({
             "바코드": r[0],
             "업체명": r[1],
-            "제품명": r[2],
+            "제품명": our_name,
             "옵션": r[3],
             "상품코드": r[4],
             "로케이션": r[5],
-            "상품명": r[6],
+            "상품명": our_name,
+            "공급처상품명": r[12] if len(r) > 12 else None,
             "출처": r[7],
             "저장시간": str(r[8]) if r[8] else None,
             "도매처": r[9] if len(r) > 9 else None,
@@ -316,24 +324,28 @@ async def upload_barcodes(file: UploadFile = File(...)):
             ).fetchone()
             con.execute(
                 """INSERT INTO repair_barcode
-                   (바코드, 업체명, 도매처, 제품명, 옵션, 도매처주소, 도매처연락처, 상품코드, 로케이션, 상품명, 출처, 저장시간)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'excel', ?)
+                   (바코드, 업체명, 도매처, 제품명, 옵션, 도매처주소, 도매처연락처, 상품코드, 로케이션, 상품명, 공급처상품명, 출처, 저장시간)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'excel', ?)
                    ON CONFLICT(바코드) DO UPDATE SET
                      업체명=excluded.업체명,
-                     도매처=excluded.도매처,
-                     제품명=excluded.제품명,
-                     옵션=excluded.옵션,
-                     도매처주소=COALESCE(excluded.도매처주소, 도매처주소),
-                     도매처연락처=COALESCE(excluded.도매처연락처, 도매처연락처),
-                     상품코드=excluded.상품코드,
-                     로케이션=excluded.로케이션,
-                     상품명=excluded.상품명,
+                     도매처=COALESCE(excluded.도매처, repair_barcode.도매처),
+                     제품명=CASE
+                       WHEN excluded.상품명 IS NOT NULL AND TRIM(excluded.상품명) != '' THEN excluded.상품명
+                       ELSE repair_barcode.제품명
+                     END,
+                     옵션=COALESCE(excluded.옵션, repair_barcode.옵션),
+                     도매처주소=COALESCE(excluded.도매처주소, repair_barcode.도매처주소),
+                     도매처연락처=COALESCE(excluded.도매처연락처, repair_barcode.도매처연락처),
+                     상품코드=COALESCE(excluded.상품코드, repair_barcode.상품코드),
+                     로케이션=COALESCE(excluded.로케이션, repair_barcode.로케이션),
+                     상품명=COALESCE(NULLIF(TRIM(excluded.상품명), ''), repair_barcode.상품명),
+                     공급처상품명=COALESCE(NULLIF(TRIM(excluded.공급처상품명), ''), repair_barcode.공급처상품명),
                      출처='excel',
                      저장시간=excluded.저장시간""",
                 (
                     row["바코드"], vendor, row.get("도매처"), row["제품명"], row.get("옵션"),
                     row.get("도매처주소"), row.get("도매처연락처"),
-                    row.get("상품코드"), row.get("로케이션"), row.get("상품명"), now,
+                    row.get("상품코드"), row.get("로케이션"), row.get("상품명"), row.get("공급처상품명"), now,
                 ),
             )
             if exists:
@@ -373,12 +385,13 @@ async def create_barcode(data: BarcodeCreate):
             raise HTTPException(status_code=409, detail="이미 등록된 바코드입니다.")
         con.execute(
             """INSERT INTO repair_barcode
-               (바코드, 업체명, 도매처, 제품명, 옵션, 도매처주소, 도매처연락처, 상품코드, 로케이션, 상품명, 출처, 저장시간)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (바코드, 업체명, 도매처, 제품명, 옵션, 도매처주소, 도매처연락처, 상품코드, 로케이션, 상품명, 공급처상품명, 출처, 저장시간)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                barcode, vendor, _clean(data.도매처), data.제품명.strip(), _strip_option(data.옵션),
+                barcode, vendor, _clean(data.도매처), (_clean(data.상품명) or data.제품명.strip()), _strip_option(data.옵션),
                 _clean(data.도매처주소), _clean(data.도매처연락처),
-                _clean(data.상품코드), _clean(data.로케이션), _clean(data.상품명),
+                _clean(data.상품코드), _clean(data.로케이션), (_clean(data.상품명) or data.제품명.strip()),
+                _clean(data.공급처상품명),
                 data.출처, now,
             ),
         )
@@ -431,8 +444,15 @@ async def update_barcode(barcode: str, data: BarcodeUpdate):
             updates.append("로케이션 = ?")
             params.append(_clean(data.로케이션))
         if data.상품명 is not None:
+            our_name = _clean(data.상품명)
             updates.append("상품명 = ?")
-            params.append(_clean(data.상품명))
+            params.append(our_name)
+            if data.제품명 is None and our_name:
+                updates.append("제품명 = ?")
+                params.append(our_name)
+        if data.공급처상품명 is not None:
+            updates.append("공급처상품명 = ?")
+            params.append(_clean(data.공급처상품명))
 
         if not updates:
             raise HTTPException(status_code=400, detail="수정할 내용이 없습니다.")

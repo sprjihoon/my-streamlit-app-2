@@ -256,6 +256,27 @@ def _compute_batch_overview(batch_id: str, con, *, public: bool = False) -> Opti
 
         item_list.append(item_data)
 
+    codes = list(dict.fromkeys(it.get("matched_barcode") for it in item_list if it.get("matched_barcode")))
+    name_map = {}
+    if codes:
+        from backend.app.api.repair_log.common import ensure_repair_tables
+        ensure_repair_tables()
+        marks = ",".join("?" * len(codes))
+        with get_connection() as con:
+            for row in con.execute(
+                f"SELECT 바코드, 제품명, 상품명, 공급처상품명 FROM repair_barcode WHERE 바코드 IN ({marks})",
+                codes,
+            ):
+                name_map[row[0]] = row
+    for it in item_list:
+        master = name_map.get(it.get("matched_barcode"))
+        if master:
+            it["상품명"] = master[2] or master[1]
+            it["공급처상품명"] = master[3] or it.get("item_name")
+        else:
+            it["상품명"] = None
+            it["공급처상품명"] = it.get("item_name")
+
     # ── 진행률 (0 나누기 안전 처리) ─────────────────────────
     final_good_qty   = agg_normal + agg_repaired_good
     received_qty     = total_actual

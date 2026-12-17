@@ -331,7 +331,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                 <table>
                   <thead>
                     <tr>
-                      {['날짜', '업체명', '제품명', '옵션', '바코드', '불량명', '수량', '비고', '작성자', '처리결과', '수정자', '수정시간', '사진', ''].map((h) => (
+                      {['날짜', '업체명', '상품명', '공급처상품명', '옵션', '바코드', '불량명', '수량', '비고', '작성자', '처리결과', '수정자', '수정시간', '사진', ''].map((h) => (
                         <th key={h} className="cell-num">{h}</th>
                       ))}
                     </tr>
@@ -341,7 +341,8 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                       <tr key={log.id}>
                         <td>{log.날짜 || '-'}</td>
                         <td>{log.업체명 || '-'}</td>
-                        <td>{log.제품명 || '-'}</td>
+                        <td>{log.상품명 || log.제품명 || '-'}</td>
+                        <td>{log.공급처상품명 || '-'}</td>
                         <td>{log.옵션 || '-'}</td>
                         <td style={{ padding: '0.5rem', fontFamily: 'monospace', fontSize: '0.8rem' }}>{log.바코드 || '-'}</td>
                         <td>{log.불량명 || '-'}</td>
@@ -578,7 +579,7 @@ function DefectFormModal({
         <Field label="업체명">
           <input value={form.업체명} onChange={(e) => { setForm({ ...form, 업체명: e.target.value }); setLookupHint(''); setLookupOk(false); }} className="ui-control" />
         </Field>
-        <Field label="제품명">
+        <Field label="상품명">
           <input value={form.제품명} onChange={(e) => { setForm({ ...form, 제품명: e.target.value }); setLookupHint(''); setLookupOk(false); }} className="ui-control" />
         </Field>
         <Field label="옵션">

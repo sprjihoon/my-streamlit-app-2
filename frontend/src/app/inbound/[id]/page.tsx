@@ -8,7 +8,6 @@ import {
   updateInboundItem,
   deleteInboundItem,
   closeInboundBatch,
-  gradeCompleteInboundBatch,
   runInboundOcr,
   listInboundVendors,
   listInboundInboxPhotos,
@@ -103,11 +102,11 @@ function BarcodeItem({ b }: { b: RepairBarcode }) {
   return (
     <>
       <div className="tw-text-tillion-text tw-text-[13px] tw-font-semibold">
-        {b.제품명}{b.옵션 ? ` / ${b.옵션}` : ''}
+        {b.상품명 || b.제품명}{b.옵션 ? ` / ${b.옵션}` : ''}
       </div>
-      {b.상품명 && b.상품명 !== b.제품명 && (
+      {b.공급처상품명 && b.공급처상품명 !== (b.상품명 || b.제품명) && (
         <div className="tw-text-tillion-muted tw-text-[11px] tw-mt-[1px]">
-          {b.상품명}
+          공급처상품명 {b.공급처상품명}
         </div>
       )}
       <div className="tw-text-[#9ca3af] tw-flex tw-font-mono tw-text-[11px] tw-gap-[8px] tw-mt-[2px]">
@@ -133,7 +132,23 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
   onDelete?: () => void;
 }) {
   const [actualQty,  setActualQty]  = useState(item.actual_qty);
+  const [normalQty,  setNormalQty]  = useState(
+    (item.normal_qty || 0) === 0 && (item.defect_qty || 0) === 0 && item.actual_qty > 0
+      ? item.actual_qty
+      : (item.normal_qty || 0)
+  );
+  const [defectQty,  setDefectQty]  = useState(item.defect_qty || 0);
   const [missingQty, setMissingQty] = useState(item.missing_qty);
+  useEffect(() => {
+    setActualQty(item.actual_qty);
+    setMissingQty(item.missing_qty);
+    setDefectQty(item.defect_qty || 0);
+    setNormalQty(
+      (item.normal_qty || 0) === 0 && (item.defect_qty || 0) === 0 && item.actual_qty > 0
+        ? item.actual_qty
+        : (item.normal_qty || 0)
+    );
+  }, [item]);
   const [saving,     setSaving]     = useState(false);
   const [saved,      setSaved]      = useState(false);
   const [uploading,  setUploading]  = useState(false);
@@ -206,10 +221,21 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
 
   // ── 핸들러 (로직 동일) ──
   async function handleSave() {
+    if (actualQty < 0 || normalQty < 0 || defectQty < 0) {
+      alert('수량은 0 이상이어야 합니다.');
+      return;
+    }
+    if (normalQty + defectQty !== actualQty) {
+      alert(`실입고 ${actualQty}는 정상 ${normalQty}과 불량 ${defectQty}을 합친 값이어야 합니다.`);
+      return;
+    }
     setSaving(true); setSaved(false);
     try {
       await updateInboundItem(token, item.id, {
-        actual_qty: actualQty, missing_qty: missingQty,
+        actual_qty: actualQty,
+        normal_qty: normalQty,
+        defect_qty: defectQty,
+        missing_qty: missingQty,
         ...(workerName ? { confirmed_by: workerName } : {}),
       });
       setSaved(true);
@@ -451,8 +477,11 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
               {needsQtyConfirm && <span className="tw-bg-[#fff7ed] tw-border tw-border-solid tw-border-[#fb923c] tw-rounded-[5px] tw-text-[#ea580c] tw-text-[10px] tw-font-bold tw-py-[1px] tw-px-[5px]">수량미확인</span>}
             </div>
             <div className="tw-text-tillion-text tw-text-[16px] tw-font-bold tw-leading-[1.3] tw-break-keep">
-              {item.item_name || '(품명 없음)'}
+              {item.상품명 || item.item_name || '(품명 없음)'}
             </div>
+            {item.공급처상품명 && item.공급처상품명 !== (item.상품명 || item.item_name) && (
+              <div className="tw-text-[#6d28d9] tw-text-[12px] tw-mt-[2px]">공급처상품명 {item.공급처상품명}</div>
+            )}
             {item.option_text && (
               <div className="tw-text-tillion-muted tw-text-[13px] tw-mt-[2px]">{item.option_text}</div>
             )}
@@ -658,6 +687,30 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
               }}
             />
           </div>
+        </div>
+
+        <div className="tw-grid tw-gap-[8px] tw-grid-cols-2 tw-mb-[8px]">
+          <div>
+            <div className="tw-text-[#9ca3af] tw-text-[10px] tw-font-semibold tw-tracking-[0.3px] tw-mb-[5px] tw-text-center">정상</div>
+            <input
+              type="number" inputMode="numeric" min={0}
+              value={normalQty}
+              onChange={e => setNormalQty(Number(e.target.value))}
+              className="tw-bg-white tw-border-[1.5px] tw-border-solid tw-border-tillion-border tw-rounded-[10px] tw-box-border tw-text-tillion-text tw-text-[26px] tw-font-black tw-outline-none tw-py-[9px] tw-px-[4px] tw-text-center tw-w-full"
+            />
+          </div>
+          <div>
+            <div className="tw-text-[#9ca3af] tw-text-[10px] tw-font-semibold tw-tracking-[0.3px] tw-mb-[5px] tw-text-center">불량</div>
+            <input
+              type="number" inputMode="numeric" min={0}
+              value={defectQty}
+              onChange={e => setDefectQty(Number(e.target.value))}
+              className="tw-bg-white tw-border-[1.5px] tw-border-solid tw-border-tillion-border tw-rounded-[10px] tw-box-border tw-text-tillion-text tw-text-[26px] tw-font-black tw-outline-none tw-py-[9px] tw-px-[4px] tw-text-center tw-w-full"
+            />
+          </div>
+        </div>
+        <div className={normalQty + defectQty === actualQty ? 'tw-text-[#15803d] tw-text-[12px] tw-mb-[8px] tw-text-center' : 'tw-text-[#b42318] tw-text-[12px] tw-mb-[8px] tw-text-center'}>
+          실입고 {actualQty} = 정상 {normalQty} + 불량 {defectQty}
         </div>
 
         {/* 이름 미입력 */}
@@ -1242,8 +1295,6 @@ export default function InboundWorkPage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [inboxPhotos,   setInboxPhotos]   = useState<InboundInboxPhoto[]>([]);
   const [showInbox,     setShowInbox]     = useState(true);
-  const [grading,       setGrading]       = useState(false);
-  const [gradeMsg,      setGradeMsg]      = useState('');
   const [fillingQty,    setFillingQty]    = useState(false);
 
   const reload = useCallback(async (tok: string) => {
@@ -1313,32 +1364,19 @@ export default function InboundWorkPage() {
     finally { setClosing(false); }
   }
 
-  /** 검품·양품화 완료: 미처리(pending) 품목을 정상처리(confirmed)로 일괄 이동 */
-  async function handleGradeComplete() {
-    if (!batch) return;
-    if (!window.confirm('미처리 품목을 모두 정상처리로 이동합니다. 불량·수선 처리가 모두 끝난 후 실행해주세요. 계속하시겠습니까?')) return;
-    setGrading(true); setGradeMsg('');
-    try {
-      const res = await gradeCompleteInboundBatch(token, batch.id);
-      await reload(token);
-      setGradeMsg(res.moved > 0
-        ? `✅ 미처리 ${res.moved}건 → 정상처리 완료`
-        : '✅ ' + res.message);
-    } catch (e) { setGradeMsg('❌ ' + (e instanceof Error ? e.message : '오류 발생')); }
-    finally { setGrading(false); }
-  }
-
-  /** 수량 전부 장끼와 동일: 모든 품목의 실입고수량을 장끼수량으로 설정 */
+  /** 수량 전부 장끼와 동일: 실입고·정상을 장끼수량으로, 불량은 0으로 설정 */
   async function handleFillAllJanggi() {
     if (!batch) return;
     const pendingItems = (batch.items || []).filter(i => (i.actual_qty ?? 0) === 0 && (i.janggi_qty ?? 0) > 0);
     if (pendingItems.length === 0) { alert('이미 모든 품목에 수량이 입력되어 있습니다.'); return; }
-    if (!window.confirm(`${pendingItems.length}개 품목의 실입고수량을 장끼수량과 동일하게 설정합니다.`)) return;
+    if (!window.confirm(`${pendingItems.length}개 품목을 장끼수량 전부 정상으로 설정합니다.`)) return;
     setFillingQty(true);
     try {
       await Promise.all(pendingItems.map(item =>
         updateInboundItem(token, item.id, {
           actual_qty:  item.janggi_qty ?? 0,
+          normal_qty:  item.janggi_qty ?? 0,
+          defect_qty:  0,
           missing_qty: 0,
           ...(workerName ? { confirmed_by: workerName } : {}),
         })
@@ -1392,8 +1430,9 @@ export default function InboundWorkPage() {
   const items      = batch.items || [];
   const doneCount  = items.filter(i => i.status !== 'pending').length;
   const progress   = items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
-  const canClose        = ['confirming'].includes(batch.status);
-  const canGradeComplete = ['inbound_done', 'grading', 'repairing'].includes(batch.status);
+  const canClose = ['confirming', 'ocr_pending', 'inbound_done', 'grading', 'repairing'].includes(batch.status);
+  const normalSum = items.reduce((sum, it) => sum + (it.normal_qty || 0), 0);
+  const defectSum = items.reduce((sum, it) => sum + (it.defect_qty || 0), 0);
 
   return (
     <div className="ops-work">
@@ -1462,6 +1501,14 @@ export default function InboundWorkPage() {
           <div className="ops-qty-cell">
             <div className="ops-qty-label">미입고</div>
             <div className={(batch.total_missing_qty ?? 0) > 0 ? 'ops-qty-value is-bad' : 'ops-qty-value is-muted'}>{batch.total_missing_qty ?? 0}</div>
+          </div>
+          <div className="ops-qty-cell">
+            <div className="ops-qty-label">정상</div>
+            <div className="ops-qty-value is-ok">{normalSum}</div>
+          </div>
+          <div className="ops-qty-cell">
+            <div className="ops-qty-label">불량</div>
+            <div className={defectSum > 0 ? 'ops-qty-value is-bad' : 'ops-qty-value is-muted'}>{defectSum}</div>
           </div>
         </div>
       </div>
@@ -1571,21 +1618,8 @@ export default function InboundWorkPage() {
             {closeMsg && (
               <div className={closeMsg.startsWith('✅') ? 'ops-note is-ok' : 'ops-note is-bad'}>{closeMsg}</div>
             )}
-            {batch.status === 'confirming' && (
-              <button onClick={() => handleClose('am')} disabled={closing} className="ops-finish is-close">
-                {closing ? '처리 중…' : '✅ 입고 확인 완료'}
-              </button>
-            )}
-          </div>
-        )}
-
-        {isAdmin && canGradeComplete && (
-          <div>
-            {gradeMsg && (
-              <div className={gradeMsg.startsWith('✅') ? 'ops-note is-ok' : 'ops-note is-bad'}>{gradeMsg}</div>
-            )}
-            <button onClick={handleGradeComplete} disabled={grading} className="ops-finish is-grade">
-              {grading ? '처리 중…' : '🔷 검품·양품화 완료'}
+            <button onClick={() => handleClose('am')} disabled={closing} className="ops-finish is-close">
+              {closing ? '처리 중…' : '✅ 입고 확인 완료'}
             </button>
           </div>
         )}

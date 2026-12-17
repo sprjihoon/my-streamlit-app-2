@@ -213,12 +213,15 @@ def _get_user(token: Optional[str]) -> dict:
 
 _KST = _dt.timezone(_dt.timedelta(hours=9))
 
+def kst_today() -> _dt.date:
+    """입고일과 공개 링크 만료가 같은 한국시간 날짜를 쓴다."""
+    return _dt.datetime.now(_KST).date()
+
 def _check_link_expiry(inbound_date_str: str) -> None:
     """비로그인 공개 링크 만료 확인 — 당일(KST) 자정 이후이면 410 반환."""
     try:
         batch_date = _dt.date.fromisoformat(inbound_date_str)
-        today_kst  = _dt.datetime.now(_KST).date()
-        if today_kst > batch_date:
+        if kst_today() > batch_date:
             raise HTTPException(
                 status_code=410,
                 detail=f"링크가 만료되었습니다. (유효일: {inbound_date_str})"
@@ -246,6 +249,55 @@ def _image_url(filename: Optional[str]) -> Optional[str]:
     if not filename:
         return None
     return f"/inbound/photos/{filename}"
+
+
+def save_inbound_split(
+    con,
+    item_id: str,
+    actual: int,
+    normal: int,
+    defect: int,
+    confirmed_by: Optional[str] = None,
+) -> str:
+    """입고 품목에 실수량·정상·불량을 함께 저장한다.
+
+    실수량 = 정상 + 불량. 불량일지·수선일지에는 쓰지 않는다.
+    수선중·수선후정상·회생불가 칸은 이 저장에서 비운다.
+    """
+    if actual < 0 or normal < 0 or defect < 0:
+        raise ValueError("수량은 0 이상이어야 합니다.")
+    if normal + defect != actual:
+        raise ValueError(
+            f"실수량({actual})은 정상({normal})과 불량({defect})을 합친 값이어야 합니다."
+        )
+    row = con.execute(
+        "SELECT batch_id, janggi_qty FROM inbound_items WHERE id=?",
+        (item_id,),
+    ).fetchone()
+    if not row:
+        raise ValueError("품목을 찾을 수 없습니다.")
+    missing = max(0, (row[1] or 0) - actual)
+    fields = [
+        "actual_qty=?",
+        "normal_qty=?",
+        "defect_pending_qty=?",
+        "repairing_qty=0",
+        "repair_done_qty=0",
+        "unrecoverable_qty=0",
+        "missing_qty=?",
+        "actual_qty_confirmed=1",
+        "status='confirmed'",
+        "updated_at=CURRENT_TIMESTAMP",
+    ]
+    params: list = [actual, normal, defect, missing]
+    if confirmed_by is not None:
+        name = confirmed_by.strip()[:50]
+        fields.append("confirmed_by=?")
+        params.append(name or None)
+    params.append(item_id)
+    con.execute(f"UPDATE inbound_items SET {', '.join(fields)} WHERE id=?", params)
+    _recalc_batch_totals(con, row[0])
+    return row[0]
 
 
 def _recalc_batch_totals(con, batch_id: str):
@@ -318,6 +370,8 @@ def _serialize_item(row) -> dict:
         "item_wholesale": row[22] if len(row) > 22 else None,
         "actual_qty_confirmed": bool(row[23]) if len(row) > 23 and row[23] is not None else False,
         "photo_decision": row[24] if len(row) > 24 else None,
+        "normal_qty": row[25] if len(row) > 25 and row[25] is not None else 0,
+        "defect_qty": row[26] if len(row) > 26 and row[26] is not None else 0,
     }
 
 

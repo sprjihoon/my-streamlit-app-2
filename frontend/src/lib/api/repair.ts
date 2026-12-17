@@ -9,6 +9,8 @@ export interface RepairLog {
   날짜: string | null;
   업체명: string | null;
   제품명: string | null;
+  상품명?: string | null;
+  공급처상품명?: string | null;
   옵션: string | null;
   바코드: string | null;
   불량명: string | null;
@@ -63,6 +65,7 @@ export interface RepairBarcode {
   상품코드: string | null;
   로케이션: string | null;
   상품명: string | null;
+  공급처상품명?: string | null;
   출처: string | null;
   저장시간: string | null;
 }
@@ -253,6 +256,7 @@ export async function createRepairBarcode(data: {
   상품코드?: string;
   로케이션?: string;
   상품명?: string;
+  공급처상품명?: string;
 }) {
   return fetchApi<{ success: boolean; message: string }>('/repair-log/barcodes', {
     method: 'POST',
@@ -268,6 +272,7 @@ export async function updateRepairBarcode(barcode: string, data: Partial<{
   상품코드: string;
   로케이션: string;
   상품명: string;
+  공급처상품명: string;
 }>) {
   return fetchApi<{ success: boolean; message: string }>(
     `/repair-log/barcodes/${encodeURIComponent(barcode)}`,

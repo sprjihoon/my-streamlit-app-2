@@ -726,3 +726,281 @@ def test_25_cancel_clears_inbound_pending(isolated_runtime):
 
     p = _get_pending(uid, cid)
     assert not p  # pending 비워짐
+
+
+def test_26_inbound_pending_lasts_60_minutes(isolated_runtime):
+    """입고 대화는 수선과 같이 60분 동안 유지된다."""
+    import time
+    from backend.app.services.conversation_state import get_conversation_manager
+    from backend.app.services.inbound_bot import _set_pending
+
+    _set_pending("user_ttl", "ch_ttl", {"step": "wait_janggi", "batch_id": "b1", "vendor": "화주"}, "장끼")
+    state = get_conversation_manager().get_state("user_ttl", "ch_ttl")
+    remaining = float(state["expires_at"]) - time.time()
+    assert 3500 < remaining <= 3600
+
+
+def test_27_product_photo_refreshes_inbound_expiry(isolated_runtime):
+    """제품사진을 받으면 만료 시각이 다시 60분으로 늘어난다. 같은 사진도 포함한다."""
+    import time
+    from backend.app.services.conversation_state import get_conversation_manager
+    from backend.app.services.inbound_bot import _set_pending, _add_inbox_photo, handle_image, _inbox_photo_count
+
+    uid, cid = "user_touch", "ch_touch"
+    batch_id = uuid.uuid4().hex
+    _set_pending(uid, cid, {"step": "active", "batch_id": batch_id, "vendor": "화주"}, "사진")
+    img = _jpeg((12, 34, 56))
+    _add_inbox_photo(batch_id, uid, cid, img, "same.jpg")
+
+    mgr = get_conversation_manager()
+    with sqlite3.connect(mgr.db_path) as con:
+        con.execute(
+            "UPDATE conversation_states_v2 SET expires_at=? WHERE user_id=? AND channel_id=?",
+            (int(time.time()) + 30, uid, cid),
+        )
+        con.commit()
+
+    reply = _run(handle_image(uid, cid, img, "same.jpg"))
+    assert reply is None
+    assert _inbox_photo_count(batch_id) == 1
+    state = mgr.get_state(uid, cid)
+    assert float(state["expires_at"]) - time.time() > 3500
+    assert state["last_question"] == "사진"
+
+
+def test_28_expired_inbound_does_not_start_a_new_batch(isolated_runtime):
+    """60분이 지난 입고 대화는 새 화주사 질문을 만들지 않고 만료를 알린다."""
+    import time
+    from backend.app.services.conversation_state import get_conversation_manager
+    from backend.app.services.inbound_bot import _set_pending, handle_user_text, _get_pending
+
+    uid, cid = "user_exp", "ch_exp"
+    _set_pending(uid, cid, {"step": "active", "batch_id": "kept", "vendor": "화주"})
+    with sqlite3.connect(get_conversation_manager().db_path) as con:
+        con.execute(
+            "UPDATE conversation_states_v2 SET expires_at=? WHERE user_id=? AND channel_id=?",
+            (int(time.time()) - 5, uid, cid),
+        )
+        con.commit()
+
+    reply = _run(handle_user_text(uid, cid, "현황"))
+    assert "만료" in reply
+    assert _get_pending(uid, cid) == {}
+
+
+def test_29_create_batch_date_follows_kst(isolated_runtime, monkeypatch):
+    """UTC로는 전날이어도 입고일은 링크 만료와 같은 한국시간 날짜다."""
+    import backend.app.api.inbound.utils as inbound_utils
+    from backend.app.api.inbound import ensure_inbound_tables
+    from backend.app.services.inbound_bot import _create_batch
+
+    ensure_inbound_tables()
+    real = inbound_utils._dt.datetime
+
+    class Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            moment = real(2026, 12, 9, 16, 0, tzinfo=inbound_utils._dt.timezone.utc)
+            if tz is None:
+                return moment.replace(tzinfo=None)
+            return moment.astimezone(tz)
+
+    monkeypatch.setattr(inbound_utils._dt, "datetime", Frozen)
+    batch_id = _create_batch("화주", "직원")
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        stored = con.execute(
+            "SELECT inbound_date FROM inbound_batches WHERE id=?", (batch_id,)
+        ).fetchone()[0]
+    assert stored == "2026-12-10"
+
+
+def _inbound_client(db_path: Path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.app.api.inbound import router, ensure_inbound_tables
+
+    ensure_inbound_tables()
+    with sqlite3.connect(db_path) as con:
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                nickname TEXT NOT NULL,
+                is_admin INTEGER DEFAULT 0
+            )
+            """
+        )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            "INSERT INTO users (username, password_hash, nickname, is_admin) VALUES (?,?,?,?)",
+            ("admin-inbound", "x", "관리자", 1),
+        )
+        user_id = con.execute("SELECT user_id FROM users WHERE username='admin-inbound'").fetchone()[0]
+        con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", ("in-tok", user_id))
+        con.commit()
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app, raise_server_exceptions=False), {"Authorization": "Bearer in-tok"}
+
+
+def test_30_batch_wholesale_can_be_saved_and_cleared(isolated_runtime):
+    client, headers = _inbound_client(isolated_runtime["db"])
+    batch_id = uuid.uuid4().hex
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute(
+            """INSERT INTO inbound_batches (id, vendor, inbound_date, status, wholesale, created_at, updated_at)
+               VALUES (?, '화주', '2026-12-10', 'confirming', '옛도매', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+            (batch_id,),
+        )
+        con.commit()
+
+    saved = client.patch(f"/inbound/batches/{batch_id}", headers=headers, json={"wholesale": "새도매"})
+    assert saved.status_code == 200
+    cleared = client.patch(f"/inbound/batches/{batch_id}", headers=headers, json={"wholesale": "  "})
+    assert cleared.status_code == 200
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        row = con.execute("SELECT wholesale FROM inbound_batches WHERE id=?", (batch_id,)).fetchone()
+    assert row[0] is None
+
+
+def test_31_batch_list_pages_past_fifty(isolated_runtime):
+    client, headers = _inbound_client(isolated_runtime["db"])
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        for index in range(51):
+            con.execute(
+                """INSERT INTO inbound_batches (id, vendor, inbound_date, status, created_at, updated_at)
+                   VALUES (?, '화주', '2026-12-10', 'confirming', ?, ?)""",
+                (f"batch-{index:02d}", f"2026-12-10T00:{index:02d}:00", f"2026-12-10T00:{index:02d}:00"),
+            )
+        con.commit()
+
+    first = client.get("/inbound/batches", headers=headers, params={"limit": 50, "offset": 0})
+    second = client.get("/inbound/batches", headers=headers, params={"limit": 50, "offset": 50})
+    assert first.status_code == 200
+    assert first.json()["total"] == 51
+    assert len(first.json()["items"]) == 50
+    assert len(second.json()["items"]) == 1
+
+
+def _seed_inbound_line(db_path, *, janggi=2, actual=0, normal=0, defect=0, confirmed=0, photo="none", status="pending"):
+    from backend.app.api.inbound import ensure_inbound_tables
+
+    ensure_inbound_tables()
+    batch_id = uuid.uuid4().hex
+    item_id = uuid.uuid4().hex
+    with sqlite3.connect(db_path) as con:
+        con.execute(
+            """INSERT INTO inbound_batches
+               (id, vendor, inbound_date, status, created_at, updated_at)
+               VALUES (?, '화주', '2026-12-10', 'confirming', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+            (batch_id,),
+        )
+        con.execute(
+            """INSERT INTO inbound_items
+               (id, batch_id, line_no, item_name, janggi_qty, actual_qty, missing_qty, status,
+                normal_qty, defect_pending_qty, repairing_qty, repair_done_qty, unrecoverable_qty,
+                actual_qty_confirmed, photo_decision)
+               VALUES (?, ?, 1, '티셔츠', ?, ?, 0, ?, ?, ?, 0, 0, 0, ?, ?)""",
+            (item_id, batch_id, janggi, actual, status, normal, defect, confirmed, photo),
+        )
+        con.commit()
+    return batch_id, item_id
+
+
+def test_32_bot_records_actual_normal_defect_on_the_inbound_line(isolated_runtime):
+    """봇은 실수량·정상·불량을 입고 품목에만 적고, 불량일지와 수선일지는 만들지 않는다."""
+    from backend.app.services.inbound_bot import _set_pending, handle_user_text
+
+    uid, cid = "user_qty", "ch_qty"
+    batch_id, item_id = _seed_inbound_line(isolated_runtime["db"], janggi=2)
+    _set_pending(uid, cid, {"step": "active", "batch_id": batch_id, "vendor": "화주"})
+
+    waiting = _run(handle_user_text(uid, cid, "입고 마감", "직원"))
+    assert "수량을 적지 않은" in waiting
+
+    saved = _run(handle_user_text(uid, cid, "1번 실수량 2 정상 1 불량 1", "직원"))
+    assert "실수량 2" in saved
+    assert "정상 1" in saved
+    assert "불량 1" in saved
+
+    rejected = _run(handle_user_text(uid, cid, "1번 실수량 2 정상 2 불량 1", "직원"))
+    assert "합친" in rejected
+
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        row = con.execute(
+            """SELECT actual_qty, normal_qty, defect_pending_qty, repairing_qty, status
+               FROM inbound_items WHERE id=?""",
+            (item_id,),
+        ).fetchone()
+        defect_log = con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='defect_log'"
+        ).fetchone()
+        repair_log = con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='repair_work_log'"
+        ).fetchone()
+        defect_count = con.execute("SELECT COUNT(*) FROM defect_log").fetchone()[0] if defect_log else 0
+        repair_count = con.execute("SELECT COUNT(*) FROM repair_work_log").fetchone()[0] if repair_log else 0
+    assert row == (2, 1, 1, 0, "confirmed")
+    assert defect_count == 0
+    assert repair_count == 0
+
+    closed = _run(handle_user_text(uid, cid, "입고 마감", "직원"))
+    assert "입고 완료" in closed
+    assert "양품화" not in closed
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        status = con.execute("SELECT status FROM inbound_batches WHERE id=?", (batch_id,)).fetchone()[0]
+    assert status == "done"
+
+
+def test_33_bot_all_normal_uses_janggi_qty(isolated_runtime):
+    """`1번 정상`은 장끼 수량을 실수량과 정상으로 두고 불량은 0이다."""
+    from backend.app.services.inbound_bot import _set_pending, handle_user_text
+
+    uid, cid = "user_all", "ch_all"
+    batch_id, item_id = _seed_inbound_line(isolated_runtime["db"], janggi=4)
+    _set_pending(uid, cid, {"step": "active", "batch_id": batch_id, "vendor": "화주"})
+    reply = _run(handle_user_text(uid, cid, "1번 정상", "직원"))
+    assert "실수량 4" in reply
+    assert "불량 0" in reply
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        row = con.execute(
+            "SELECT actual_qty, normal_qty, defect_pending_qty FROM inbound_items WHERE id=?",
+            (item_id,),
+        ).fetchone()
+    assert row == (4, 4, 0)
+
+
+def test_34_web_close_finishes_when_actual_equals_normal_plus_defect(isolated_runtime):
+    """화면 입고 완료는 실수량 = 정상 + 불량일 때 done이 되고, 다르면 막는다."""
+    client, headers = _inbound_client(isolated_runtime["db"])
+    batch_id, item_id = _seed_inbound_line(
+        isolated_runtime["db"], janggi=2, actual=2, confirmed=1, photo="none",
+    )
+    blocked = client.post(f"/inbound/batches/{batch_id}/close", headers=headers, json={"close_type": "am"})
+    assert blocked.status_code == 200
+    assert blocked.json()["ok"] is False
+    assert "정상" in blocked.json()["warning"]
+
+    saved = client.patch(
+        f"/inbound/items/{item_id}",
+        headers=headers,
+        json={"actual_qty": 2, "normal_qty": 1, "defect_qty": 1},
+    )
+    assert saved.status_code == 200
+    done = client.post(f"/inbound/batches/{batch_id}/close", headers=headers, json={"close_type": "am"})
+    body = done.json()
+    assert body["ok"] is True
+    assert body["status"] == "done"
+    assert body["normal_qty"] == 1
+    assert body["defect_qty"] == 1
+    assert "양품화" not in body["message"]

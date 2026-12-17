@@ -20,6 +20,7 @@ from .common import (
     _resolve_vendor,
     _strip_option,
     ensure_repair_tables,
+    overlay_barcode_names,
 )
 from .photos import _delete_image, _log_photos, dump_extra_images, parse_extra_images
 from .router import router
@@ -176,6 +177,9 @@ async def export_logs(
         log["photos"] = _log_photos(log)
         logs.append(log)
 
+    with get_connection() as con:
+        overlay_barcode_names(con, logs)
+
     output = io.BytesIO(create_repair_log_xlsx(logs))
     return StreamingResponse(
         output,
@@ -271,6 +275,8 @@ async def list_logs(
             "수정시간": str(r[18]) if r[18] else None,
             "extra_images": parse_extra_images(r[19]),
         })
+    with get_connection() as con:
+        overlay_barcode_names(con, logs)
     return {
         "logs": logs,
         "total": total,

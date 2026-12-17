@@ -19,6 +19,7 @@ from .utils import (
     _check_link_expiry,
     _get_user,
     _recalc_batch_totals,
+    save_inbound_split,
 )
 
 # ── 품목 수동 추가 ──────────────────────
@@ -79,11 +80,20 @@ def update_item(
             _check_link_expiry(batch_info[0])
 
     fields, params = [], []
-
-    if body.actual_qty is not None:
-        fields.append("actual_qty=?"); params.append(body.actual_qty)
-        # 직원이 수량을 명시적으로 입력했으면 확인 완료 처리
-        fields.append("actual_qty_confirmed=1")
+    split: Optional[tuple] = None
+    qty_fields = body.model_fields_set
+    if "normal_qty" in qty_fields or "defect_qty" in qty_fields:
+        if "normal_qty" not in qty_fields or "defect_qty" not in qty_fields:
+            raise HTTPException(status_code=400, detail="정상과 불량을 함께 입력해주세요.")
+        if body.normal_qty is None or body.defect_qty is None:
+            raise HTTPException(status_code=400, detail="정상과 불량을 함께 입력해주세요.")
+        if body.normal_qty < 0 or body.defect_qty < 0:
+            raise HTTPException(status_code=400, detail="수량은 0 이상이어야 합니다.")
+        split = ("paired", body.normal_qty, body.defect_qty)
+    elif body.actual_qty is not None:
+        if body.actual_qty < 0:
+            raise HTTPException(status_code=400, detail="수량은 0 이상이어야 합니다.")
+        split = ("actual_only", body.actual_qty, 0)
     if body.missing_qty is not None:
         fields.append("missing_qty=?"); params.append(body.missing_qty)
     if body.status is not None:
@@ -125,16 +135,40 @@ def update_item(
     if body.supplier_contact is not None:
         fields.append("supplier_contact=?"); params.append(body.supplier_contact)
 
-    if not fields:
+    if not fields and split is None:
         raise HTTPException(status_code=400, detail="변경할 필드가 없습니다.")
 
-    fields.append("updated_at=CURRENT_TIMESTAMP")
-    params.append(item_id)
+    if fields:
+        fields.append("updated_at=CURRENT_TIMESTAMP")
+        params.append(item_id)
     with get_connection() as con:
-        con.execute(f"UPDATE inbound_items SET {', '.join(fields)} WHERE id=?", params)
-        batch_row = con.execute("SELECT batch_id FROM inbound_items WHERE id=?", (item_id,)).fetchone()
-        if batch_row:
-            _recalc_batch_totals(con, batch_row[0])
+        if split is not None:
+            current = con.execute(
+                "SELECT actual_qty FROM inbound_items WHERE id=?",
+                (item_id,),
+            ).fetchone()
+            if not current:
+                raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
+            if split[0] == "paired":
+                actual = body.actual_qty if body.actual_qty is not None else (current[0] or 0)
+                normal, defect = split[1], split[2]
+            else:
+                actual, normal, defect = split[1], split[1], 0
+            try:
+                save_inbound_split(
+                    con, item_id, actual, normal, defect,
+                    confirmed_by=body.confirmed_by,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if fields:
+            con.execute(f"UPDATE inbound_items SET {', '.join(fields)} WHERE id=?", params)
+            if body.missing_qty is not None:
+                batch_row = con.execute(
+                    "SELECT batch_id FROM inbound_items WHERE id=?", (item_id,)
+                ).fetchone()
+                if batch_row:
+                    _recalc_batch_totals(con, batch_row[0])
 
         # ── 바코드 마스터 자동 갱신 ──────────────────────────────────────
         # matched_barcode / supplier / 상품명·옵션 중 하나라도 변경될 때

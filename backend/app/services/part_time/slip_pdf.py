@@ -133,6 +133,11 @@ def _draw_slip(doc: fitz.Document, company: str, year: int, month: int, slip: di
     pen.text(who, 10)
     pen.y += 18
     pen.text(f"근로 {int(slip.get('work_days') or 0)}일 / {_hours(slip.get('basic_hours'))}", 10)
+    pen.y += 16
+    bank = (slip.get("bank_name") or "").strip()
+    account = (slip.get("account_number") or "").strip()
+    deposit = " ".join(part for part in (bank, account) if part) or "계좌 없음"
+    pen.text(f"입금계좌  {deposit}    실지급액  {_won(slip.get('net_pay'))}원", 10)
     pen.y += 22
 
     pen.text("지급", 11)

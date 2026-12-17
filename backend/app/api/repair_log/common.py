@@ -63,9 +63,20 @@ def ensure_repair_tables():
                 con.execute(f"ALTER TABLE repair_work_log ADD COLUMN [{col}] {coltype}")
         # repair_barcode 마이그레이션
         bc_cols = [c[1] for c in con.execute("PRAGMA table_info(repair_barcode)")]
-        for _col in ("도매처", "도매처주소", "도매처연락처"):
+        for _col in ("도매처", "도매처주소", "도매처연락처", "공급처상품명"):
             if _col not in bc_cols:
                 con.execute(f"ALTER TABLE repair_barcode ADD COLUMN {_col} TEXT")
+        # 예전 업로드는 공급처 상품명을 제품명에, 엑셀 상품명을 상품명에 넣었다.
+        # 제품명은 우리가 쓰는 상품명으로 두고, 공급처 이름은 공급처상품명으로 분리한다.
+        con.execute(
+            """UPDATE repair_barcode
+               SET 공급처상품명 = 제품명,
+                   제품명 = 상품명
+               WHERE IFNULL(TRIM(상품명), '') != ''
+                 AND IFNULL(TRIM(제품명), '') != ''
+                 AND 제품명 != 상품명
+                 AND IFNULL(TRIM(공급처상품명), '') = ''"""
+        )
         con.execute("""
             CREATE TABLE IF NOT EXISTS repair_photo_inbox (
                 user_id TEXT PRIMARY KEY,
@@ -122,24 +133,58 @@ def _lookup_barcode(con, barcode: str) -> Optional[dict]:
     if not barcode:
         return None
     code = barcode.strip()
+    cols = [c[1] for c in con.execute("PRAGMA table_info(repair_barcode)")]
+    supplier_sql = "공급처상품명" if "공급처상품명" in cols else "NULL"
     row = con.execute(
-        """SELECT 바코드, 업체명, 제품명, 옵션, 상품코드, 로케이션, 상품명, 도매처
+        f"""SELECT 바코드, 업체명, 제품명, 옵션, 상품코드, 로케이션, 상품명, 도매처, {supplier_sql}
            FROM repair_barcode
            WHERE 바코드 = ? OR UPPER(TRIM(바코드)) = UPPER(?)""",
         (code, code),
     ).fetchone()
     if not row:
         return None
+    our_name = _clean(row[6]) or _clean(row[2])
     return {
         "바코드": row[0],
         "업체명": row[1],
-        "제품명": row[2],
+        "제품명": our_name,
         "옵션": row[3],
         "상품코드": row[4],
         "로케이션": row[5],
-        "상품명": row[6],
+        "상품명": _clean(row[6]) or our_name,
         "도매처": row[7],
+        "공급처상품명": _clean(row[8]),
     }
+
+
+def overlay_barcode_names(con, logs: list) -> None:
+    """목록의 제품명은 바코드 상품명, 공급처상품명은 별도 칸으로 붙인다."""
+    codes = []
+    for log in logs:
+        code = _clean(log.get("바코드"))
+        if code and code not in codes:
+            codes.append(code)
+    found: dict = {}
+    if codes:
+        cols = [c[1] for c in con.execute("PRAGMA table_info(repair_barcode)")]
+        supplier_sql = "공급처상품명" if "공급처상품명" in cols else "NULL"
+        marks = ",".join("?" * len(codes))
+        for row in con.execute(
+            f"SELECT 바코드, 제품명, 상품명, {supplier_sql} FROM repair_barcode WHERE 바코드 IN ({marks})",
+            codes,
+        ).fetchall():
+            found[row[0]] = row
+    for log in logs:
+        master = found.get(_clean(log.get("바코드")) or "")
+        if master:
+            our_name = _clean(master[2]) or _clean(master[1])
+            if our_name:
+                log["제품명"] = our_name
+                log["상품명"] = _clean(master[2]) or our_name
+            log["공급처상품명"] = _clean(master[3])
+        else:
+            log.setdefault("상품명", _clean(log.get("제품명")))
+            log.setdefault("공급처상품명", None)
 
 
 def _resolve_vendor(con, vendor: str) -> str:

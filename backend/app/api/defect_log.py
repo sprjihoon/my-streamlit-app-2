@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from backend.app.api.logs import add_log
+from backend.app.api.repair_log.common import overlay_barcode_names
 from backend.app.api.repair_log import (
     UPLOAD_DIR,
     IMAGE_EXTS,
@@ -293,6 +294,9 @@ async def export_logs(
         log["photos"] = _log_photos(log)
         logs.append(log)
 
+    with get_connection() as con:
+        overlay_barcode_names(con, logs)
+
     output = io.BytesIO(create_defect_log_xlsx(logs))
     return StreamingResponse(
         output,
@@ -416,6 +420,8 @@ async def list_logs(
             "수정자": r[16],
             "수정시간": str(r[17]) if r[17] else None,
         })
+    with get_connection() as con:
+        overlay_barcode_names(con, logs)
 
     return {
         "logs": logs,

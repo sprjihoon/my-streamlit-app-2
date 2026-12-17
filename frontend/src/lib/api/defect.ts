@@ -9,6 +9,8 @@ export interface DefectLog {
   날짜: string | null;
   업체명: string | null;
   제품명: string | null;
+  상품명?: string | null;
+  공급처상품명?: string | null;
   옵션: string | null;
   바코드: string | null;
   불량명: string | null;

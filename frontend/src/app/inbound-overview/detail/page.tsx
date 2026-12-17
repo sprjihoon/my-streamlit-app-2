@@ -48,6 +48,7 @@ interface ItemDetail {
   item_name: string | null; option_text: string | null; unit_price: number | null;
   janggi_qty: number; actual_qty: number; missing_qty: number; status: string;
   matched_barcode: string | null; matched_product: string | null; matched_option: string | null;
+  상품명?: string | null; 공급처상품명?: string | null;
   needs_matching: boolean; normal_qty: number; confirmed_by: string | null; memo: string | null;
   photos: PhotoEntry[];
   defect_logs: DefectEntry[];
@@ -109,7 +110,8 @@ function ItemRow({ item }: { item: ItemDetail }) {
   const [lightbox, setLightbox] = useState<string | null>(null);
 
   const hasDetail = item.photos.length > 0 || item.defect_logs.length > 0 || item.repair_logs.length > 0;
-  const name = item.matched_product || item.item_name || '-';
+  const name = item.상품명 || item.item_name || '-';
+  const supplierName = item.공급처상품명 && item.공급처상품명 !== name ? item.공급처상품명 : '';
   const option = item.matched_option || item.option_text || '';
   const defectQtySum = item.defect_logs.reduce((s, d) => s + (d.수량 || 0), 0);
   const normalQtyDisplay = Math.max(0, item.actual_qty - defectQtySum);
@@ -124,6 +126,7 @@ function ItemRow({ item }: { item: ItemDetail }) {
         <td>{item.line_no}</td>
         <td>
           <div style={{ fontWeight: 500, fontSize: '0.85rem', color: C.text }}>{name}</div>
+          {supplierName && <div style={{ fontSize: '0.72rem', color: '#6d28d9' }}>공급처상품명 {supplierName}</div>}
           {option && <div style={{ fontSize: '0.72rem', color: C.muted }}>{option}</div>}
           {item.needs_matching && <span style={{ fontSize: '0.68rem', color: C.warn }}>⚠ 매칭필요</span>}
         </td>
@@ -233,10 +236,11 @@ function SubLogModal({ type, allItems, onClose }: { type: 'defect' | 'repair'; a
 
   const rows: { itemName: string; barcode: string | null; log: DefectEntry | RepairEntry }[] = [];
   for (const item of allItems) {
-    const name = item.matched_product || item.item_name || '-';
+    const name = item.상품명 || item.item_name || '-';
+    const supplierName = item.공급처상품명 && item.공급처상품명 !== name ? item.공급처상품명 : '';
     const bc = item.matched_barcode;
     const logs = type === 'defect' ? item.defect_logs : item.repair_logs;
-    for (const log of logs) rows.push({ itemName: name, barcode: bc, log });
+    for (const log of logs) rows.push({ itemName: supplierName ? `${name} / ${supplierName}` : name, barcode: bc, log });
   }
 
   const title = type === 'defect' ? '불량 처리 내역' : '수선 처리 내역';

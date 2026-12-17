@@ -6,7 +6,7 @@ backend/app/services/inbound_bot.py - 입고모드 봇 흐름
   2. 화주사 입력 → 후보 매칭 → 선택 → 배치 생성 → 장끼 사진 요청
   3. 장끼 사진 수신 → OCR + 매칭 → 제품사진 inbox 수집
   4. 사진 끝 → 링크 제공
-  5. 후속 명령 처리 (미입고, 마감, 현황 등)
+  5. 품목별 실수량·정상·불량 입력, 미입고, 입고 마감, 현황
 """
 
 from __future__ import annotations
@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 YES_RE = re.compile(r"^(네|넵|예|응|어|맞아|맞아요|그래|좋아|ㅇㅇ|ㅇ)$")
 CLOSE_RE = re.compile(r"(입고\s*마감|마감\s*해|마감\s*할게|완료\s*해|작업\s*끝)")
 MISSING_RE = re.compile(r"(\d+)\s*번\s*(미입고|안왔어|없어|못받았어)")
+QTY_LINE_RE = re.compile(r"^(\d+)\s*번\s*(.+)$")
+ACTUAL_RE = re.compile(r"(?:실수량|실입고|실)\s*(\d+)")
+NORMAL_RE = re.compile(r"정상\s*(\d+)")
+DEFECT_RE = re.compile(r"불량\s*(\d+)")
+ALL_NORMAL_RE = re.compile(r"^(?:전부|모두|다)?\s*정상$")
 CANCEL_RE = re.compile(r"^(취소|그만|아니야|아니)$")
 PHOTO_END_RE = re.compile(r"^(사진\s*끝|사진\s*완료|사진\s*다\s*보냈어|사진\s*다\s*올렸어)$")
 # "1" or "1번" 선택 응답
@@ -66,6 +71,33 @@ def _set_pending(user_id: str, channel_id: str, data: Dict[str, Any], question: 
 
 def _clear_pending(user_id: str, channel_id: Optional[str]) -> None:
     get_conversation_manager().clear_state(user_id, channel_id)
+
+
+def _touch_pending(user_id: str, channel_id: Optional[str]) -> None:
+    """사진을 받은 시각부터 입고 대화 만료를 다시 60분으로 늘린다."""
+    state = get_conversation_manager().get_state(user_id, channel_id)
+    if not state or state.get("expired"):
+        return
+    data = dict(state.get("pending_data") or {})
+    if data.get("entry_type") != "inbound":
+        return
+    get_conversation_manager().set_state(
+        user_id=user_id,
+        channel_id=channel_id or "",
+        pending_data=data,
+        missing=state.get("missing") or [],
+        last_question=state.get("last_question") or "",
+    )
+
+
+def _consume_expired_inbound(user_id: str, channel_id: Optional[str]) -> bool:
+    state = get_conversation_manager().get_state(user_id, channel_id)
+    if not state or not state.get("expired"):
+        return False
+    if (state.get("pending_data") or {}).get("entry_type") != "inbound":
+        return False
+    _clear_pending(user_id, channel_id)
+    return True
 
 
 def pending_is_inbound(user_id: str, channel_id: Optional[str]) -> bool:
@@ -276,17 +308,22 @@ def _get_batch(batch_id: str) -> Optional[Dict]:
 def _get_items(batch_id: str) -> List[Dict]:
     with get_connection() as con:
         rows = con.execute(
-            "SELECT id, line_no, item_name, option_text, janggi_qty, actual_qty, missing_qty, status, needs_matching FROM inbound_items WHERE batch_id=? ORDER BY line_no",
+            """SELECT id, line_no, item_name, option_text, janggi_qty, actual_qty, missing_qty, status, needs_matching,
+                      COALESCE(normal_qty,0), COALESCE(defect_pending_qty,0), COALESCE(actual_qty_confirmed,0)
+               FROM inbound_items WHERE batch_id=? ORDER BY line_no""",
             (batch_id,)
         ).fetchall()
     return [{"id": r[0], "line_no": r[1], "item_name": r[2], "option_text": r[3],
              "janggi_qty": r[4], "actual_qty": r[5], "missing_qty": r[6],
-             "status": r[7], "needs_matching": bool(r[8])} for r in rows]
+             "status": r[7], "needs_matching": bool(r[8]),
+             "normal_qty": r[9], "defect_qty": r[10], "actual_qty_confirmed": bool(r[11])} for r in rows]
 
 
 def _create_batch(vendor: str, created_by: str) -> str:
+    from backend.app.api.inbound.utils import kst_today
+
     batch_id = uuid.uuid4().hex
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = kst_today().isoformat()
     now = datetime.utcnow().isoformat()
     with get_connection() as con:
         con.execute("""
@@ -301,7 +338,11 @@ def _create_batch(vendor: str, created_by: str) -> str:
 def _update_item_status(item_id: str, missing_qty: int) -> None:
     with get_connection() as con:
         con.execute(
-            "UPDATE inbound_items SET missing_qty=?, status='missing' WHERE id=?",
+            """UPDATE inbound_items
+               SET missing_qty=?, actual_qty=0, normal_qty=0, defect_pending_qty=0,
+                   repairing_qty=0, repair_done_qty=0, unrecoverable_qty=0,
+                   actual_qty_confirmed=1, status='missing'
+               WHERE id=?""",
             (missing_qty, item_id)
         )
         # 배치 집계 갱신
@@ -445,6 +486,8 @@ async def handle_user_text(
     반환값: 봇 응답 문자열 (None이면 응답 없음)
     """
     text = (text or "").strip()
+    if _consume_expired_inbound(user_id, channel_id):
+        return EXPIRED_MSG
     pending = _get_pending(user_id, channel_id)
     step = pending.get("step", "")
     batch_id = pending.get("batch_id")
@@ -527,6 +570,10 @@ async def handle_user_text(
                 return f"{line_no}번 품목을 미입고로 처리했어요. ({matched_item['item_name'] or '품목'})"
             return f"{line_no}번 품목을 찾을 수 없어요."
 
+        qty_reply = _apply_qty_text(batch_id, text, user_name or user_id)
+        if qty_reply is not None:
+            return qty_reply
+
         # 마감
         if CLOSE_RE.search(text):
             return await _try_close(batch_id, user_name or user_id)
@@ -540,9 +587,11 @@ async def handle_user_text(
             return f"작업 링크:\n{_work_link(batch_id)}"
 
         return (
-            f"입고모드 진행 중이에요. ({batch['vendor']} / {batch['status']})\n"
+            f"입고모드 진행 중이에요. ({batch['vendor']})\n"
             f"• 제품사진 보내기 (순서 무관)\n"
             f"• `사진 끝` — 매칭 링크 받기\n"
+            f"• `1번 실수량 2 정상 1 불량 1`\n"
+            f"• `1번 정상` — 장끼 수량 전부 정상\n"
             f"• N번 미입고\n"
             f"• 현황\n"
             f"• 입고 마감\n"
@@ -649,7 +698,11 @@ async def handle_image(
     - wait_janggi 단계: 장끼(납품서) OCR + 매칭
     - active 단계: 제품사진 inbox 수집 (SHA-256 중복 체크)
     """
+    if _consume_expired_inbound(user_id, channel_id):
+        return EXPIRED_MSG
     pending = _get_pending(user_id, channel_id)
+    if pending:
+        _touch_pending(user_id, channel_id)
     step = pending.get("step", "")
     batch_id = pending.get("batch_id")
     vendor = pending.get("vendor", "")
@@ -726,6 +779,10 @@ async def _handle_janggi_image(
         "",
         "이제 제품사진을 순서 무관하게 보내주세요.",
         "다 보내셨으면 `사진 끝` 을 입력해주세요.",
+        "",
+        "수량은 품목마다 이렇게 적어주세요.",
+        "예: `1번 실수량 2 정상 1 불량 1`",
+        "불량이 없으면 `1번 정상`",
     ]
     return "\n".join(l for l in lines if l is not None)
 
@@ -749,38 +806,118 @@ async def _handle_product_photo(
 # 마감 처리
 # ─────────────────────────────────────
 
-async def _try_close(batch_id: str, user_name: str) -> str:
+def _resolve_qty_numbers(rest: str, janggi_qty: int) -> tuple:
+    """문장에서 실수량, 정상, 불량을 정한다. 실패 시 (None, 안내문)."""
+    if ALL_NORMAL_RE.match(rest.strip()):
+        qty = janggi_qty if janggi_qty > 0 else 0
+        return (qty, qty, 0), None
+    actual_m = ACTUAL_RE.search(rest)
+    normal_m = NORMAL_RE.search(rest)
+    defect_m = DEFECT_RE.search(rest)
+    actual = int(actual_m.group(1)) if actual_m else None
+    normal = int(normal_m.group(1)) if normal_m else None
+    defect = int(defect_m.group(1)) if defect_m else None
+    if actual is None and normal is None and defect is None:
+        return None, None
+    if actual is not None and normal is not None and defect is not None:
+        if normal + defect != actual:
+            return None, f"실수량 {actual}은 정상 {normal}과 불량 {defect}을 합친 값이어야 해요."
+        return (actual, normal, defect), None
+    if actual is not None and normal is not None:
+        defect = actual - normal
+        if defect < 0:
+            return None, f"정상 {normal}이 실수량 {actual}보다 많아요."
+        return (actual, normal, defect), None
+    if actual is not None and defect is not None:
+        normal = actual - defect
+        if normal < 0:
+            return None, f"불량 {defect}이 실수량 {actual}보다 많아요."
+        return (actual, normal, defect), None
+    if normal is not None and defect is not None:
+        return (normal + defect, normal, defect), None
+    if normal is not None:
+        return (normal, normal, 0), None
+    return None, "실수량과 정상, 또는 정상과 불량을 함께 적어주세요. 예: `1번 실수량 2 정상 1 불량 1`"
+
+
+def _apply_qty_text(batch_id: str, text: str, user_name: str) -> Optional[str]:
+    """`1번 실수량 2 정상 1 불량 1` 형태를 입고 품목에 저장한다."""
+    matched = QTY_LINE_RE.match(text.strip())
+    if not matched:
+        return None
+    line_no = int(matched.group(1))
+    rest = matched.group(2).strip()
+    if re.match(r"^(미입고|안왔어|없어|못받았어)", rest):
+        return None
+    if not (ALL_NORMAL_RE.match(rest) or ACTUAL_RE.search(rest) or NORMAL_RE.search(rest) or DEFECT_RE.search(rest)):
+        return None
+    items = _get_items(batch_id)
+    item = next((it for it in items if it["line_no"] == line_no), None)
+    if not item:
+        return f"{line_no}번 품목을 찾을 수 없어요."
+    numbers, error = _resolve_qty_numbers(rest, item["janggi_qty"] or 0)
+    if error:
+        return error
+    if numbers is None:
+        return None
+    actual, normal, defect = numbers
+    from backend.app.api.inbound.utils import save_inbound_split
     with get_connection() as con:
-        row = con.execute("SELECT status, total_janggi_qty, total_actual_qty, total_missing_qty FROM inbound_batches WHERE id=?", (batch_id,)).fetchone()
-        if not row:
-            return "입고 배치를 찾을 수 없어요."
-        status, janggi_qty, actual_qty, missing_qty = row
+        try:
+            save_inbound_split(con, item["id"], actual, normal, defect, confirmed_by=user_name)
+        except ValueError as exc:
+            return str(exc)
+        con.commit()
+    name = item["item_name"] or "품목"
+    return f"{line_no}번 {name}\n실수량 {actual} / 정상 {normal} / 불량 {defect}"
 
-        if status == "confirming":
-            pending_cnt = con.execute("SELECT COUNT(*) FROM inbound_items WHERE batch_id=? AND status='pending'", (batch_id,)).fetchone()[0]
-            if pending_cnt > 0:
-                return f"아직 확인 전 품목이 {pending_cnt}개 있어요. 실수량을 모두 입력한 후 마감해주세요."
-            next_status = "inbound_done"
-        elif status == "inbound_done":
-            next_status = "grading"
-        elif status in ("grading", "repairing"):
-            next_status = "done"
-        else:
-            return f"현재 상태({status})에서는 마감할 수 없어요."
 
-        now = datetime.utcnow().isoformat()
+async def _try_close(batch_id: str, user_name: str) -> str:
+    batch = _get_batch(batch_id)
+    if not batch:
+        return "입고 배치를 찾을 수 없어요."
+    if batch["status"] == "done":
+        return "이미 입고 완료된 건이에요."
+    if batch["status"] not in ("confirming", "ocr_pending", "inbound_done", "grading", "repairing"):
+        return f"현재 상태({batch['status']})에서는 마감할 수 없어요."
+
+    items = _get_items(batch_id)
+    if not items:
+        return "품목이 없어요. 장끼를 먼저 등록해주세요."
+    pending_lines = [
+        it for it in items
+        if not it["actual_qty_confirmed"]
+    ]
+    if pending_lines:
+        names = ", ".join(f"{it['line_no']}번" for it in pending_lines)
+        return (
+            f"아직 수량을 적지 않은 품목이 있어요. {names}\n"
+            "예: `1번 실수량 2 정상 1 불량 1`\n"
+            "불량이 없으면 `1번 정상`"
+        )
+    unbalanced = [
+        it for it in items
+        if it["status"] != "missing"
+        and (it["actual_qty"] or 0) != (it["normal_qty"] or 0) + (it["defect_qty"] or 0)
+    ]
+    if unbalanced:
+        names = ", ".join(f"{it['line_no']}번" for it in unbalanced)
+        return f"실수량이 정상과 불량의 합과 다른 품목이 있어요. {names}"
+
+    actual_sum = sum((it["actual_qty"] or 0) for it in items if it["status"] != "missing")
+    normal_sum = sum((it["normal_qty"] or 0) for it in items if it["status"] != "missing")
+    defect_sum = sum((it["defect_qty"] or 0) for it in items if it["status"] != "missing")
+    now = datetime.utcnow().isoformat()
+    with get_connection() as con:
         con.execute(
-            "UPDATE inbound_batches SET status=?, closed_by=?, closed_at=?, updated_at=? WHERE id=?",
-            (next_status, user_name, now if next_status == "done" else None, now, batch_id)
+            "UPDATE inbound_batches SET status='done', closed_by=?, closed_at=?, updated_at=? WHERE id=?",
+            (user_name, now, now, batch_id),
         )
         con.commit()
-
-    labels = {
-        "inbound_done": "입고접수 완료",
-        "grading": "양품화 중",
-        "done": "최종완료",
-    }
-    return f"✅ {labels.get(next_status, next_status)}로 처리됐어요.\n장끼 {janggi_qty}개 / 실입고 {actual_qty}개 / 미입고 {missing_qty}개"
+    return (
+        f"✅ 입고 완료\n"
+        f"실수량 {actual_sum} / 정상 {normal_sum} / 불량 {defect_sum}"
+    )
 
 
 # ─────────────────────────────────────
@@ -792,17 +929,17 @@ def _summary_text(batch_id: str) -> str:
     if not batch:
         return "입고 정보를 찾을 수 없어요."
     items = _get_items(batch_id)
-    pending = sum(1 for it in items if it["status"] == "pending")
-    confirmed = sum(1 for it in items if it["status"] == "confirmed")
+    actual_sum = sum((it["actual_qty"] or 0) for it in items if it["status"] != "missing")
+    normal_sum = sum((it["normal_qty"] or 0) for it in items if it["status"] != "missing")
+    defect_sum = sum((it["defect_qty"] or 0) for it in items if it["status"] != "missing")
     missing = sum(1 for it in items if it["status"] == "missing")
-    defect = sum(1 for it in items if it["status"] in ("defect", "repair", "unrecoverable"))
+    waiting = sum(1 for it in items if not it["actual_qty_confirmed"])
 
     lines = [
         f"📦 {batch['vendor']} 입고 현황",
         f"장끼수량: {batch['total_janggi_qty']}개",
-        f"실입고:   {batch['total_actual_qty']}개",
-        f"미입고:   {batch['total_missing_qty']}개",
-        f"품목별 — 확인전 {pending} / 정상 {confirmed} / 미입고 {missing} / 불량 {defect}",
+        f"실수량: {actual_sum} / 정상: {normal_sum} / 불량: {defect_sum}",
+        f"미입고 품목: {missing}개 / 수량 미입력: {waiting}개",
         f"작업 링크: {_work_link(batch_id)}",
     ]
     return "\n".join(lines)

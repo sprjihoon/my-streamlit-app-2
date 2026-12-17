@@ -216,7 +216,7 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
   const [uploading, setUploading] = useState(false);
   const [editing, setEditing] = useState<RepairBarcode | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const emptyForm = { 바코드: '', 업체명: '', 제품명: '', 옵션: '', 도매처: '', 상품코드: '', 로케이션: '', 상품명: '' };
+  const emptyForm = { 바코드: '', 업체명: '', 제품명: '', 옵션: '', 도매처: '', 상품코드: '', 로케이션: '', 상품명: '', 공급처상품명: '' };
   const [form, setForm] = useState(emptyForm);
 
   async function load() {
@@ -236,28 +236,31 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
   useEffect(() => { load(); }, []);
 
   async function saveManual() {
-    if (!form.바코드.trim() || !form.업체명.trim() || !form.제품명.trim()) {
-      onMessage({ type: 'error', text: '바코드, 업체명, 제품명은 필수입니다.' });
+    const ourName = (form.상품명 || form.제품명).trim();
+    if (!form.바코드.trim() || !form.업체명.trim() || !ourName) {
+      onMessage({ type: 'error', text: '바코드, 업체명, 상품명은 필수입니다.' });
       return;
     }
     try {
       if (editing) {
         await updateRepairBarcode(editing.바코드, {
-          업체명: form.업체명, 제품명: form.제품명, 옵션: form.옵션,
+          업체명: form.업체명, 제품명: ourName, 옵션: form.옵션,
           도매처: form.도매처,
-          상품코드: form.상품코드, 로케이션: form.로케이션, 상품명: form.상품명,
+          상품코드: form.상품코드, 로케이션: form.로케이션, 상품명: ourName,
+          공급처상품명: form.공급처상품명,
         });
         onMessage({ type: 'success', text: '바코드가 수정되었습니다.' });
       } else {
         await createRepairBarcode({
           바코드: form.바코드.trim(),
           업체명: form.업체명.trim(),
-          제품명: form.제품명.trim(),
+          제품명: ourName,
           옵션: form.옵션 || undefined,
           도매처: form.도매처 || undefined,
           상품코드: form.상품코드 || undefined,
           로케이션: form.로케이션 || undefined,
-          상품명: form.상품명 || undefined,
+          상품명: ourName,
+          공급처상품명: form.공급처상품명 || undefined,
         });
         onMessage({ type: 'success', text: '바코드가 등록되었습니다.' });
       }
@@ -297,7 +300,7 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
     <>
       <Card title="수동 등록">
         <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: 12 }}>
-          필수: 바코드, 업체명, 제품명. 옵션(색상)은 권장.
+          필수: 바코드, 업체명, 상품명. 공급처상품명은 장끼에 적힌 이름입니다.
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
           <Field label="바코드 *">
@@ -306,8 +309,11 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
           <Field label="업체명 *">
             <input value={form.업체명} onChange={(e) => setForm({ ...form, 업체명: e.target.value })} className="ui-control" placeholder="자체제작_베으" />
           </Field>
-          <Field label="제품명 *">
-            <input value={form.제품명} onChange={(e) => setForm({ ...form, 제품명: e.target.value })} className="ui-control" placeholder="릴리프T" />
+          <Field label="상품명 *">
+            <input value={form.상품명 || form.제품명} onChange={(e) => setForm({ ...form, 상품명: e.target.value, 제품명: e.target.value })} className="ui-control" placeholder="엑셀 상품명" />
+          </Field>
+          <Field label="공급처상품명">
+            <input value={form.공급처상품명} onChange={(e) => setForm({ ...form, 공급처상품명: e.target.value })} className="ui-control" placeholder="장끼·도매처 상품명" />
           </Field>
           <Field label="옵션">
             <input value={form.옵션} onChange={(e) => setForm({ ...form, 옵션: e.target.value })} className="ui-control" placeholder="블랙" />
@@ -322,9 +328,6 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
             <input value={form.로케이션} onChange={(e) => setForm({ ...form, 로케이션: e.target.value })} className="ui-control" />
           </Field>
         </div>
-        <Field label="상품명(긴 이름)">
-          <input value={form.상품명} onChange={(e) => setForm({ ...form, 상품명: e.target.value })} className="ui-control" />
-        </Field>
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button onClick={saveManual} className="btn btn-primary">{editing ? '수정 저장' : '등록'}</button>
           {editing && (
@@ -336,7 +339,7 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
       <div style={{ marginTop: '1rem' }}>
         <Card title="엑셀 일괄 업로드">
           <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: 12 }}>
-            창고용 전체상품목록(공급처·공급처 상품명·공급처 옵션·공급처 위치·공급처 연락처 포함) 또는 간단 양식. 여러 파일 동시 선택 가능. 같은 바코드는 덮어씁니다.
+            창고용 전체상품목록. 상품명과 공급처상품명은 따로 저장합니다. 파일에서 비어 있는 칸은 이미 있는 값을 지우지 않습니다.
           </p>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <input
@@ -375,7 +378,7 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
               <table>
                 <thead>
                   <tr>
-                    {['바코드', '업체명', '도매처', '제품명', '옵션', '상품코드', '로케이션', '출처', ''].map((h) => (
+                    {['바코드', '업체명', '도매처', '상품명', '공급처상품명', '옵션', '상품코드', '로케이션', '출처', ''].map((h) => (
                       <th key={h}>{h}</th>
                     ))}
                   </tr>
@@ -386,7 +389,8 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
                       <td style={{ padding: '0.5rem', fontFamily: 'monospace' }}>{row.바코드}</td>
                       <td>{row.업체명}</td>
                       <td>{row.도매처 || '-'}</td>
-                      <td>{row.제품명}</td>
+                      <td>{row.상품명 || row.제품명}</td>
+                      <td>{row.공급처상품명 || '-'}</td>
                       <td>{row.옵션 || '-'}</td>
                       <td>{row.상품코드 || '-'}</td>
                       <td>{row.로케이션 || '-'}</td>
@@ -394,7 +398,7 @@ function BarcodesTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'
                       <td>
                         <button onClick={() => {
                           setEditing(row);
-                          setForm({ 바코드: row.바코드, 업체명: row.업체명, 제품명: row.제품명, 옵션: row.옵션 || '', 도매처: row.도매처 || '', 상품코드: row.상품코드 || '', 로케이션: row.로케이션 || '', 상품명: row.상품명 || '' });
+                          setForm({ 바코드: row.바코드, 업체명: row.업체명, 제품명: row.상품명 || row.제품명, 옵션: row.옵션 || '', 도매처: row.도매처 || '', 상품코드: row.상품코드 || '', 로케이션: row.로케이션 || '', 상품명: row.상품명 || row.제품명, 공급처상품명: row.공급처상품명 || '' });
                         }} style={{ ...btn('#3b82f6'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>수정</button>
                         <button onClick={() => setDeleting(row.바코드)} style={{ ...btn('#ef4444'), padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}>삭제</button>
                       </td>

@@ -47,6 +47,8 @@ interface Slip {
   care: number;
   deduction_total: number;
   net_pay: number;
+  bank_name?: string;
+  account_number?: string;
   employer_employment: number;
   employer_pension: number;
   employer_health: number;
@@ -55,6 +57,14 @@ interface Slip {
   employer_total: number;
   insurance_note: string;
   lines: SlipLine[];
+}
+
+function accountDigits(value: string | undefined) {
+  return (value || '').replace(/\D/g, '');
+}
+
+function transferLine(slip: Slip) {
+  return [slip.name, slip.bank_name || '', accountDigits(slip.account_number), won(slip.net_pay)].join('\t');
 }
 
 function regimeLabel(kind: string | undefined) {
@@ -76,11 +86,23 @@ export default function PartTimeSlipsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [printSlips, setPrintSlips] = useState<Slip[] | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  async function copyTransfers(rows: Slip[], label: string) {
+    const text = ['이름\t은행\t계좌번호\t실지급액', ...rows.map(transferLine)].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+    } catch {
+      setError('계좌와 금액을 복사하지 못했습니다.');
+    }
+  }
 
   const load = useCallback(async (nextYear: number, nextMonth: number) => {
     const token = localStorage.getItem('token') || '';
     setLoading(true);
     setError(null);
+    setCopied(null);
     const res = await fetch(`${API}/part-time/slips?token=${encodeURIComponent(token)}&year=${nextYear}&month=${nextMonth}`);
     setLoading(false);
     if (!res.ok) {
@@ -161,7 +183,9 @@ export default function PartTimeSlipsPage() {
               setError(caught instanceof Error ? caught.message : '엑셀을 받지 못했습니다.');
             }
           }}>노무사 잡급대장</Button>
+          <Button type="button" variant="secondary" disabled={slips.length === 0} onClick={() => copyTransfers(slips, '이 달')}>이 달 계좌와 금액 복사</Button>
         </div>
+        {copied && <p style={{ margin: '0.75rem 0 0', color: '#047857', fontSize: '0.85rem' }}>{copied} 계좌와 실지급액을 복사했습니다. 엑셀이나 이체 창에 붙여 넣으면 됩니다.</p>}
         <p style={{ margin: '0.75rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>
           근무시간 엑셀은 이름, 주민번호, 근무일, 근무시간, 주휴시간, 시급, 총지급액만 담습니다. 총지급액은 근무수당과 주휴수당을 더한 금액입니다. 잡급대장은 날짜칸에 근무를 표시하는 기존 양식입니다.
         </p>
@@ -185,12 +209,21 @@ export default function PartTimeSlipsPage() {
                   <strong>{item.name}</strong>
                   <span style={{ marginLeft: 6, color: '#6b7280', fontSize: '0.8rem' }}>{regimeLabel(item.pay_regime)}</span>
                   <div style={{ fontSize: '0.8rem', marginTop: 2 }}>지급 {won(item.net_pay)}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: 2 }}>{item.account_number || '계좌 없음'}</div>
                 </button>
               ))}
             </div>
           </Card>
           {slip && (
             <Card title={`${slip.name} ${year}년 ${month}월`}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '1rem', padding: '0.75rem 0.85rem', background: '#f8f9fc', borderRadius: 8 }}>
+                <div>
+                  <div style={{ fontSize: '0.75rem', color: '#6b7280' }}>입금 계좌 · 실지급액</div>
+                  <div style={{ fontWeight: 700 }}>{[slip.bank_name, slip.account_number].filter(Boolean).join(' ') || '계좌번호 없음'}</div>
+                  <div style={{ fontWeight: 700 }}>{won(slip.net_pay)}</div>
+                </div>
+                <Button type="button" variant="secondary" onClick={() => copyTransfers([slip], slip.name)}>계좌와 금액 복사</Button>
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.5rem', marginBottom: '1rem' }}>
                 {[
                   ['적용', regimeLabel(slip.pay_regime)],

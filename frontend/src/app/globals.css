@@ -423,6 +423,7 @@ h1, h2, h3, h4 {
   margin-left: var(--sidebar-width);
   padding: 1.15rem 1.35rem 1.75rem;
   min-height: 100vh;
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -953,16 +954,46 @@ td {
   font-size: 13px;
 }
 
+.part-time-stats,
+.part-time-board {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.part-time-stats .card,
+.part-time-board .card {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .part-time-stats-table {
   width: 100%;
+  max-width: 100%;
   table-layout: fixed;
 }
 
 .part-time-stats-table th,
 .part-time-stats-table td {
   white-space: normal;
-  word-break: keep-all;
+  word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+.part-time-calendar {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.part-time-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.part-time-calendar-grid > * {
+  min-width: 0;
 }
 
 .cell-num {

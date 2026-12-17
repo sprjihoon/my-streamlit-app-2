@@ -85,7 +85,20 @@ function fmt(dt: string | null) {
 }
 
 function todayStr() {
-  return new Date().toISOString().split('T')[0];
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+}
+
+const PAGE_SIZE = 50;
+
+function readIsAdmin() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem('user');
+    if (raw) return Boolean(JSON.parse(raw).is_admin);
+  } catch {
+    /* 저장값이 깨져 있으면 아래 키로 본다 */
+  }
+  return localStorage.getItem('isAdmin') === 'true';
 }
 
 // ─────────────────────────────────────
@@ -191,7 +204,7 @@ function ItemRow({ item, token, onUpdated, onDelete, batchVendor, batchDate, bat
       ...f,
       matched_barcode: b.바코드,
       matched_vendor: b.도매처 || b.업체명 || f.matched_vendor,
-      matched_product: b.제품명 || f.matched_product,
+      matched_product: b.공급처상품명 || f.matched_product,
       matched_option: b.옵션 || f.matched_option,
       supplier_location: b.도매처주소 || f.supplier_location,
       supplier_contact: b.도매처연락처 || f.supplier_contact,
@@ -252,9 +265,9 @@ function ItemRow({ item, token, onUpdated, onDelete, batchVendor, batchDate, bat
         <td className="tw-border-b tw-border-solid tw-border-[#f3f4f6] tw-text-[0.85rem] tw-font-medium tw-py-[0.7rem] tw-px-[1rem] tw-align-middle">{batchVendor || '-'}</td>
         {/* 도매처 */}
         <td className="tw-border-b tw-border-solid tw-border-[#f3f4f6] tw-text-tillion-muted tw-text-[0.85rem] tw-py-[0.7rem] tw-px-[1rem] tw-align-middle">{batchWholesale || '-'}</td>
-        {/* 제품명 */}
+        {/* 상품명 */}
         <td style={tdWrap}>
-          <div className="tw-font-medium">{item.item_name || '-'}</div>
+          <div className="tw-font-medium">{item.상품명 || item.item_name || '-'}</div>
         </td>
         {/* 옵션 */}
         <td style={tdWrap}>
@@ -285,7 +298,7 @@ function ItemRow({ item, token, onUpdated, onDelete, batchVendor, batchDate, bat
         {/* 공급처상품명 */}
         <td style={tdWrap}>
           <div className="tw-text-[#7c3aed] tw-text-[0.78rem] tw-font-semibold">{item.matched_vendor || '-'}</div>
-          <div className="tw-text-[0.78rem]">{item.matched_product || '-'}</div>
+          <div className="tw-text-[0.78rem]">{item.공급처상품명 || item.matched_product || '-'}</div>
         </td>
         {/* 공급처옵션 */}
         <td className="tw-border-b tw-border-solid tw-border-[#f3f4f6] tw-text-tillion-muted tw-text-[0.78rem] tw-py-[0.7rem] tw-px-[1rem] tw-align-middle">{item.matched_option || '-'}</td>
@@ -524,7 +537,7 @@ function AddItemSection({ token, batchId, batchVendor, onAdded }: {
         memo: 'manual',
         matched_barcode: selectedBarcode?.바코드,
         matched_vendor: selectedBarcode?.업체명,
-        matched_product: selectedBarcode?.제품명,
+        matched_product: selectedBarcode?.공급처상품명,
         matched_option: selectedBarcode?.옵션 || undefined,
       });
       resetForm();
@@ -1027,6 +1040,7 @@ function EditBatchModal({ batch, token, onClose, onUpdated }: {
         vendor: vendor.trim(),
         inbound_date: inboundDate,
         memo: memo.trim() || undefined,
+        wholesale: wholesale.trim(),
       });
       onUpdated();
       onClose();
@@ -1087,8 +1101,10 @@ function EditBatchModal({ batch, token, onClose, onUpdated }: {
 export default function InboundLogPage() {
   const router = useRouter();
   const [token, setToken] = useState('');
+  const [isAdmin, setIsAdmin] = useState(false);
   const [batches, setBatches] = useState<InboundBatch[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -1104,9 +1120,12 @@ export default function InboundLogPage() {
   const [aliasGroups, setAliasGroups] = useState<InboundAliasGroup[]>([]);
   const [filterAlias, setFilterAlias] = useState('');
 
-  useEffect(() => { setToken(localStorage.getItem('token') || ''); }, []);
+  useEffect(() => {
+    setToken(localStorage.getItem('token') || '');
+    setIsAdmin(readIsAdmin());
+  }, []);
 
-  const load = useCallback(async (tok: string) => {
+  const load = useCallback(async (tok: string, pageIndex: number) => {
     if (!tok) return;
     setLoading(true);
     try {
@@ -1116,7 +1135,14 @@ export default function InboundLogPage() {
         status: filterStatus || undefined,
         dateFrom: filterDateFrom || undefined,
         dateTo: filterDateTo || undefined,
+        limit: PAGE_SIZE,
+        offset: (pageIndex - 1) * PAGE_SIZE,
       });
+      const pages = Math.max(1, Math.ceil(res.total / PAGE_SIZE));
+      if (pageIndex > pages) {
+        setPage(pages);
+        return;
+      }
       setBatches(res.items);
       setTotal(res.total);
     } catch {
@@ -1133,7 +1159,7 @@ export default function InboundLogPage() {
       .catch(() => {});
   }, [token]);
 
-  useEffect(() => { if (token) load(token); }, [token, load]);
+  useEffect(() => { if (token) load(token, page); }, [token, load, page]);
 
   function refreshFilterOptions(tok: string) {
     getInboundFilterOptions(tok)
@@ -1141,7 +1167,11 @@ export default function InboundLogPage() {
       .catch(() => {});
   }
 
-  function openDetail(batch: InboundBatch) {
+  function openWork(batch: InboundBatch) {
+    router.push('/inbound/' + batch.id);
+  }
+
+  function openSameDay(batch: InboundBatch) {
     router.push('/inbound-overview/detail?vendor=' + encodeURIComponent(batch.vendor) + '&date=' + batch.inbound_date);
   }
 
@@ -1149,7 +1179,7 @@ export default function InboundLogPage() {
     if (!confirm('이 입고건을 삭제하시겠습니까?')) return;
     try {
       await deleteInboundBatch(token, id);
-      load(token);
+      load(token, page);
       setMessage({ type: 'success', text: '삭제되었습니다.' });
     } catch (e: unknown) {
       setMessage({ type: 'error', text: (e instanceof Error ? e.message : String(e)) });
@@ -1160,7 +1190,7 @@ export default function InboundLogPage() {
     <div>
       <PageHeader
         title="입고일지"
-        subtitle="장끼 OCR → 상품 매칭 → 실수량 확인 → 양품화 → 마감"
+        subtitle="장끼 확인 후 실수량, 정상, 불량을 한 줄에 맞추면 입고 완료"
         actions={<Button type="button" onClick={() => setShowCreate(true)}>입고 등록</Button>}
       />
 
@@ -1171,7 +1201,7 @@ export default function InboundLogPage() {
           <Field label="화주사">
             <Select
               value={filterVendor}
-              onChange={e => { setFilterVendor(e.target.value); setFilterAlias(''); }}
+              onChange={e => { setFilterVendor(e.target.value); setFilterAlias(''); setPage(1); }}
             >
               <option value="">전체</option>
               {vendorOptions.map(v => (
@@ -1182,7 +1212,7 @@ export default function InboundLogPage() {
           <Field label="별칭" hint="일지설정 기준">
             <Select
               value={filterAlias}
-              onChange={e => { setFilterAlias(e.target.value); setFilterVendor(''); }}
+              onChange={e => { setFilterAlias(e.target.value); setFilterVendor(''); setPage(1); }}
             >
               <option value="">전체</option>
               {aliasGroups.map(g =>
@@ -1195,7 +1225,7 @@ export default function InboundLogPage() {
             </Select>
           </Field>
           <Field label="도매처">
-            <Select value={filterWholesale} onChange={e => setFilterWholesale(e.target.value)}>
+            <Select value={filterWholesale} onChange={e => { setFilterWholesale(e.target.value); setPage(1); }}>
               <option value="">전체</option>
               {wholesaleOptions.map(w => (
                 <option key={w} value={w}>{w}</option>
@@ -1203,7 +1233,7 @@ export default function InboundLogPage() {
             </Select>
           </Field>
           <Field label="상태">
-            <Select value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
+            <Select value={filterStatus} onChange={e => { setFilterStatus(e.target.value); setPage(1); }}>
               <option value="">전체</option>
               <option value="ocr_pending">장끼 확인 중</option>
               <option value="confirming">수량 확인 중</option>
@@ -1217,17 +1247,17 @@ export default function InboundLogPage() {
           </Field>
           <Field label="기간" className="is-period">
             <div className="ops-period">
-              <Input type="date" value={filterDateFrom} onChange={e => setFilterDateFrom(e.target.value)} />
+              <Input type="date" value={filterDateFrom} onChange={e => { setFilterDateFrom(e.target.value); setPage(1); }} />
               <span>~</span>
-              <Input type="date" value={filterDateTo} onChange={e => setFilterDateTo(e.target.value)} />
+              <Input type="date" value={filterDateTo} onChange={e => { setFilterDateTo(e.target.value); setPage(1); }} />
             </div>
           </Field>
           <div className="ops-filter-actions">
-            <Button type="button" onClick={() => load(token)}>조회</Button>
+            <Button type="button" onClick={() => load(token, page)}>조회</Button>
             <Button
               type="button"
               variant="secondary"
-              onClick={() => { setFilterVendor(''); setFilterAlias(''); setFilterWholesale(''); setFilterStatus(''); setFilterDateFrom(''); setFilterDateTo(''); }}
+              onClick={() => { setFilterVendor(''); setFilterAlias(''); setFilterWholesale(''); setFilterStatus(''); setFilterDateFrom(''); setFilterDateTo(''); setPage(1); }}
             >
               초기화
             </Button>
@@ -1238,26 +1268,26 @@ export default function InboundLogPage() {
             {filterVendor && (
               <span className="ops-chip">
                 화주사: {filterVendor}
-                <button type="button" onClick={() => setFilterVendor('')} aria-label="화주사 필터 제거">×</button>
+                <button type="button" onClick={() => { setFilterVendor(''); setPage(1); }} aria-label="화주사 필터 제거">×</button>
               </span>
             )}
             {filterAlias && (
               <span className="ops-chip">
                 별칭: {filterAlias}
-                <button type="button" onClick={() => setFilterAlias('')} aria-label="별칭 필터 제거">×</button>
+                <button type="button" onClick={() => { setFilterAlias(''); setPage(1); }} aria-label="별칭 필터 제거">×</button>
               </span>
             )}
             {filterWholesale && (
               <span className="ops-chip">
                 도매처: {filterWholesale}
-                <button type="button" onClick={() => setFilterWholesale('')} aria-label="도매처 필터 제거">×</button>
+                <button type="button" onClick={() => { setFilterWholesale(''); setPage(1); }} aria-label="도매처 필터 제거">×</button>
               </span>
             )}
           </div>
         )}
       </div>
 
-      <p className="ops-result-count">총 {total}건</p>
+      <p className="ops-result-count">총 {total}건 · {page} / {Math.max(1, Math.ceil(total / PAGE_SIZE))}페이지</p>
 
       {loading ? (
         <Loading />
@@ -1288,7 +1318,7 @@ export default function InboundLogPage() {
               </thead>
               <tbody>
                 {batches.map(b => (
-                  <tr key={b.id} className="ops-click-row" onClick={() => openDetail(b)}>
+                  <tr key={b.id} className="ops-click-row" onClick={() => openWork(b)}>
                     <td className="ops-strong">{b.inbound_date}</td>
                     <td>{b.vendor}</td>
                     <td className="ops-subtle">{b.wholesale || '-'}</td>
@@ -1302,9 +1332,12 @@ export default function InboundLogPage() {
                     <td className="ops-subtle">{fmt(b.created_at)}</td>
                     <td className="ops-right" onClick={e => e.stopPropagation()}>
                       <div className="ops-mini-row">
+                        <button type="button" className="ops-mini" onClick={() => openSameDay(b)} title="같은 화주사·같은 날 입고를 모아 봅니다">같은 날</button>
                         <button type="button" className="ops-mini" onClick={() => { window.location.href = `/inbound/${b.id}/overview`; }} title="통합 처리현황">통합 현황</button>
                         <button type="button" className="ops-mini is-warn" onClick={() => setEditingBatch(b)}>수정</button>
-                        <button type="button" className="ops-mini is-danger" onClick={() => handleDelete(b.id)}>삭제</button>
+                        {isAdmin && (
+                          <button type="button" className="ops-mini is-danger" onClick={() => handleDelete(b.id)}>삭제</button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1315,12 +1348,20 @@ export default function InboundLogPage() {
         </Card>
       )}
 
+      {total > PAGE_SIZE && (
+        <div className="tw-flex tw-items-center tw-justify-center tw-gap-2 tw-mt-3">
+          <Button type="button" variant="secondary" disabled={page <= 1 || loading} onClick={() => setPage(current => current - 1)}>이전</Button>
+          <span className="tw-text-[0.85rem] tw-text-tillion-muted">{page} / {Math.max(1, Math.ceil(total / PAGE_SIZE))}</span>
+          <Button type="button" variant="secondary" disabled={page >= Math.ceil(total / PAGE_SIZE) || loading} onClick={() => setPage(current => current + 1)}>다음</Button>
+        </div>
+      )}
+
       {/* 모달들 */}
       {showCreate && (
         <CreateBatchModal
           token={token}
           onClose={() => setShowCreate(false)}
-          onCreated={batch => { setShowCreate(false); openDetail(batch); load(token); refreshFilterOptions(token); }}
+          onCreated={batch => { setShowCreate(false); openWork(batch); load(token, page); refreshFilterOptions(token); }}
         />
       )}
       {editingBatch && (
@@ -1328,7 +1369,7 @@ export default function InboundLogPage() {
           batch={editingBatch}
           token={token}
           onClose={() => setEditingBatch(null)}
-          onUpdated={() => { load(token); setEditingBatch(null); }}
+          onUpdated={() => { load(token, page); setEditingBatch(null); }}
         />
       )}
     </div>

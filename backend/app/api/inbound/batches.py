@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import Header, HTTPException, Query
 
 from backend.app.api.logs import add_log
+from backend.app.api.repair_log.common import ensure_repair_tables
 from logic.db import get_connection
 
 from .barcode import _resolve_vendor_names
@@ -108,6 +109,7 @@ def get_batch(
     authorization: Optional[str] = Header(None),
 ):
     # 실수량 입력 링크는 로그인 없이 접근 가능 (배치 ID가 비밀 토큰 역할)
+    ensure_repair_tables()
     with get_connection() as con:
         row = con.execute("""
             SELECT id, vendor, inbound_date, status, memo, receipt_id,
@@ -124,18 +126,26 @@ def get_batch(
         batch = _serialize_batch(row)
 
         items = con.execute("""
-            SELECT id, batch_id, line_no, item_name, option_text, unit_price,
-                   janggi_qty, actual_qty, missing_qty, status,
-                   matched_barcode, matched_vendor, matched_product, matched_option,
-                   match_confidence, needs_matching, memo,
-                   supplier_location, supplier_contact, created_at, updated_at,
-                   confirmed_by, item_wholesale,
-                   actual_qty_confirmed, photo_decision
-            FROM inbound_items WHERE batch_id=? ORDER BY line_no, created_at
+            SELECT i.id, i.batch_id, i.line_no, i.item_name, i.option_text, i.unit_price,
+                   i.janggi_qty, i.actual_qty, i.missing_qty, i.status,
+                   i.matched_barcode, i.matched_vendor, i.matched_product, i.matched_option,
+                   i.match_confidence, i.needs_matching, i.memo,
+                   i.supplier_location, i.supplier_contact, i.created_at, i.updated_at,
+                   i.confirmed_by, i.item_wholesale,
+                   i.actual_qty_confirmed, i.photo_decision,
+                   COALESCE(i.normal_qty, 0), COALESCE(i.defect_pending_qty, 0),
+                   rb.상품명, rb.제품명, rb.공급처상품명
+            FROM inbound_items i
+            LEFT JOIN repair_barcode rb ON rb.바코드 = i.matched_barcode
+            WHERE i.batch_id=? ORDER BY i.line_no, i.created_at
         """, (batch_id,)).fetchall()
         item_list = []
         for item_row in items:
             item = _serialize_item(item_row)
+            our_name = item_row[27] or item_row[28]
+            supplier_name = item_row[29] or item["item_name"]
+            item["상품명"] = our_name
+            item["공급처상품명"] = supplier_name
             item["photos"] = _get_item_photos(con, item_row[0])
             item_list.append(item)
 
@@ -163,6 +173,9 @@ def update_batch(
         fields.append("vendor=?"); params.append(body.vendor)
     if body.inbound_date is not None:
         fields.append("inbound_date=?"); params.append(body.inbound_date)
+    if "wholesale" in body.model_fields_set:
+        wholesale = (body.wholesale or "").strip()
+        fields.append("wholesale=?"); params.append(wholesale or None)
     if not fields:
         raise HTTPException(status_code=400, detail="변경할 필드가 없습니다.")
     fields.append("updated_at=CURRENT_TIMESTAMP")
@@ -180,9 +193,8 @@ def close_batch(
     authorization: Optional[str] = Header(None),
 ):
     """
-    오전(am): confirming → inbound_done (양품화 중 시작, 확인 전 품목 없어야 함)
-    오후(pm): inbound_done / grading / repairing → done
-              장끼수량 = 미입고 + 일반정상 + 수선중 + 수선후정상 + 회생불가 검증 포함
+    오전(am): 실수량 = 정상 + 불량 이고 사진 처리가 끝나면 done
+    오후(pm): 이미 양품화 상태로 남은 과거 입고의 최종 마감
     """
     close_type = body.close_type.lower().strip()
     if close_type not in ("am", "pm"):
@@ -200,11 +212,12 @@ def close_batch(
         current_status = batch_row[0]
         total_janggi = batch_row[1] or 0
 
-        # ── 오전 마감: confirming / ocr_pending → inbound_done ──────────────
-        # 입고 확인 완료: 수량만 확정, 품목 status는 그대로 둠 (검품·양품화 미실행)
+        # ── 입고 완료: 실수량 = 정상 + 불량, 사진 처리결정 후 done ──────────
         if close_type == "am":
-            if current_status not in ("confirming", "ocr_pending"):
-                return {"ok": False, "warning": f"입고처리 완료는 '수량 확인 중' 또는 '장끼 등록 완료' 상태에서만 가능합니다. (현재: {STATUS_LABELS.get(current_status, current_status)})"}
+            if current_status == "done":
+                return {"ok": False, "warning": "이미 입고 완료된 건입니다."}
+            if current_status not in ("confirming", "ocr_pending", "inbound_done", "grading", "repairing"):
+                return {"ok": False, "warning": f"입고 완료는 지금 상태({STATUS_LABELS.get(current_status, current_status)})에서 할 수 없습니다."}
 
             # ── 수량 미확인 품목 차단 ────────────────────────────────────────
             # actual_qty_confirmed=0 인 품목: 직원이 한 번도 수량을 확인하지 않은 상태
@@ -308,11 +321,57 @@ def close_batch(
                     ],
                 }
 
-            next_status = "inbound_done"
+            unbalanced = con.execute(
+                """SELECT line_no, item_name, actual_qty,
+                          COALESCE(normal_qty,0), COALESCE(defect_pending_qty,0)
+                   FROM inbound_items
+                   WHERE batch_id=?
+                     AND status != 'missing'
+                     AND (
+                       actual_qty != COALESCE(normal_qty,0) + COALESCE(defect_pending_qty,0)
+                       OR COALESCE(repairing_qty,0) != 0
+                       OR COALESCE(repair_done_qty,0) != 0
+                       OR COALESCE(unrecoverable_qty,0) != 0
+                     )
+                   ORDER BY line_no""",
+                (batch_id,),
+            ).fetchall()
+            if unbalanced:
+                names = ", ".join(f"{r[0]}번 {r[1] or ''}".strip() for r in unbalanced)
+                return {
+                    "ok": False,
+                    "warning": (
+                        "실수량이 정상과 불량을 합친 값과 다른 품목이 있습니다. "
+                        f"{names}"
+                    ),
+                    "unbalanced_items": [
+                        {
+                            "line_no": r[0],
+                            "item_name": r[1],
+                            "actual_qty": r[2] or 0,
+                            "normal_qty": r[3] or 0,
+                            "defect_qty": r[4] or 0,
+                        }
+                        for r in unbalanced
+                    ],
+                }
+
+            sums = con.execute(
+                """SELECT COALESCE(SUM(actual_qty),0),
+                          COALESCE(SUM(normal_qty),0),
+                          COALESCE(SUM(defect_pending_qty),0)
+                   FROM inbound_items
+                   WHERE batch_id=? AND status != 'missing'""",
+                (batch_id,),
+            ).fetchone()
+            actual_sum, normal_sum, defect_sum = (sums[0] or 0), (sums[1] or 0), (sums[2] or 0)
+
             now = datetime.utcnow().isoformat()
             con.execute(
-                "UPDATE inbound_batches SET status=?, updated_at=? WHERE id=?",
-                (next_status, now, batch_id)
+                """UPDATE inbound_batches
+                   SET status='done', closed_by=?, closed_at=?, updated_at=?
+                   WHERE id=?""",
+                (user["nickname"], now, now, batch_id),
             )
             con.commit()
 
@@ -320,15 +379,18 @@ def close_batch(
             deleted_files = _cleanup_unmatched_inbox_photos(batch_id)
 
             add_log("inbound", "am_close",
-                    f"오전 입고접수 완료: {batch_id} | 미매칭사진 {deleted_files}장 삭제",
+                    f"입고 완료: {batch_id} | 실수량 {actual_sum} 정상 {normal_sum} 불량 {defect_sum} | 미매칭사진 {deleted_files}장 삭제",
                     user["user_id"])
             return {
                 "ok": True,
                 "close_type": "am",
-                "status": next_status,
-                "status_label": STATUS_LABELS[next_status],
-                "message": "오전 입고접수 완료 — 양품화를 진행해주세요",
-                "zero_qty_count": 0,  # 수량 미확인 품목은 이미 위에서 차단됨
+                "status": "done",
+                "status_label": STATUS_LABELS["done"],
+                "message": f"입고 완료. 실수량 {actual_sum}, 정상 {normal_sum}, 불량 {defect_sum}",
+                "actual_qty": actual_sum,
+                "normal_qty": normal_sum,
+                "defect_qty": defect_sum,
+                "zero_qty_count": 0,
                 "deleted_inbox_photos": deleted_files,
             }
 

@@ -22,10 +22,13 @@ class InboundBatchUpdate(BaseModel):
     memo: Optional[str] = None
     vendor: Optional[str] = None
     inbound_date: Optional[str] = None
+    wholesale: Optional[str] = None
 
 
 class InboundItemUpdate(BaseModel):
     actual_qty: Optional[int] = None
+    normal_qty: Optional[int] = None
+    defect_qty: Optional[int] = None
     missing_qty: Optional[int] = None
     status: Optional[str] = None
     memo: Optional[str] = None

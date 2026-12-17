@@ -34,10 +34,14 @@ export interface InboundItem {
   confirmed_by: string | null;
   item_wholesale: string | null;
   item_name: string | null;
+  상품명?: string | null;
+  공급처상품명?: string | null;
   option_text: string | null;
   unit_price: number | null;
   janggi_qty: number;
   actual_qty: number;
+  normal_qty?: number;
+  defect_qty?: number;
   missing_qty: number;
   status: string;
   status_label: string;
@@ -111,7 +115,7 @@ export async function getInboundBatch(token: string, batchId: string) {
   return fetchApi<InboundBatch>(`/inbound/batches/${batchId}`, opts);
 }
 
-export async function updateInboundBatch(token: string, batchId: string, body: { status?: string; memo?: string; vendor?: string; inbound_date?: string }) {
+export async function updateInboundBatch(token: string, batchId: string, body: { status?: string; memo?: string; vendor?: string; inbound_date?: string; wholesale?: string }) {
   return fetchApi<{ ok: boolean }>(
     `/inbound/batches/${batchId}`,
     { method: 'PATCH', headers: { ...inboundHeaders(token), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
@@ -225,7 +229,7 @@ export async function deleteInboundItem(token: string, itemId: string) {
 }
 
 export async function updateInboundItem(token: string, itemId: string, body: Partial<{
-  actual_qty: number; missing_qty: number; status: string; memo: string;
+  actual_qty: number; normal_qty: number; defect_qty: number; missing_qty: number; status: string; memo: string;
   item_name: string; option_text: string; item_wholesale: string;
   matched_barcode: string; matched_vendor: string; matched_product: string; matched_option: string;
   supplier_location: string; supplier_contact: string;

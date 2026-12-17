@@ -94,6 +94,7 @@ export default function PayrollLedgerPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pages, setPages] = useState<string[] | null>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
 
   function showLedger(data: Ledger) {
     setLedger(data);
@@ -360,7 +361,7 @@ export default function PayrollLedgerPage() {
         <>
         <Card style={{ marginBottom: '1rem' }}>
           <p style={{ marginTop: 0, color: '#374151' }}>
-            이달 변동(연장·연차·상여·퇴사 제외)을 저장하면 노무사 전달용 엑셀에 그대로 들어갑니다. 포함을 끄고 저장해도 아래에서 다시 넣을 수 있습니다.
+            이달 변동(연장·연차·상여·퇴사 제외)을 저장하면 노무사 전달용 엑셀에 그대로 들어갑니다. 포함을 끄고 저장한 직원은 뺀 직원 다시 넣기에서 되돌릴 수 있습니다.
           </p>
           <div style={{ overflowX: 'auto' }}>
             <table>
@@ -416,20 +417,36 @@ export default function PayrollLedgerPage() {
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
             <Button type="button" variant="primary" disabled={busy} onClick={saveChanges}>이달 변동 저장</Button>
             <Button type="button" variant="secondary" disabled={busy} onClick={download}>노무사 전달용 엑셀</Button>
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => setRestoreOpen(true)}>
+              뺀 직원 다시 넣기{(ledger.removed || []).length > 0 ? ` (${ledger.removed.length})` : ''}
+            </Button>
           </div>
-          {(ledger.removed || []).length > 0 && (
-            <div style={{ marginTop: '0.9rem' }}>
-              <p style={{ margin: '0 0 0.45rem', color: '#92400e' }}>이번 달 엑셀에서 뺀 직원입니다. 다시 넣기를 누르면 노무사 전달용 엑셀에 돌아옵니다.</p>
-              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                {(ledger.removed || []).map((person) => (
-                  <Button key={person.employee_name} type="button" variant="secondary" disabled={busy} onClick={() => restoreEmployee(person.employee_name)}>
-                    {person.employee_name} 다시 넣기
-                  </Button>
-                ))}
+        </Card>
+        {restoreOpen && (
+          <div className="data-modal-backdrop" onClick={() => setRestoreOpen(false)}>
+            <div className="data-modal" style={{ maxWidth: 520 }} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+              <div className="data-modal-head">
+                <h2>뺀 직원 다시 넣기</h2>
+                <Button type="button" variant="ghost" onClick={() => setRestoreOpen(false)}>닫기</Button>
+              </div>
+              <div className="data-modal-body">
+                {(ledger.removed || []).length === 0 ? (
+                  <p style={{ margin: 0, color: '#6b7280' }}>이 달 급여대장에서 뺀 직원이 없습니다.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {(ledger.removed || []).map((person) => (
+                      <div key={person.employee_name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', border: '1px solid #e5e7eb', borderRadius: 8, padding: '0.6rem 0.75rem' }}>
+                        <strong>{person.employee_name}</strong>
+                        <Button type="button" variant="primary" disabled={busy} onClick={() => restoreEmployee(person.employee_name)}>다시 넣기</Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p style={{ margin: '0.75rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>다시 넣으면 이번 달 노무사 전달용 엑셀에 돌아옵니다.</p>
               </div>
             </div>
-          )}
-        </Card>
+          </div>
+        )}
         <Card>
           <p style={{ marginTop: 0, color: '#374151' }}>
             {ledger.company_name} · {ledger.period_label} · {ledger.lines.length}명

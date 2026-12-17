@@ -35,6 +35,8 @@ export interface PrintSlip {
   care: number;
   deduction_total: number;
   net_pay: number;
+  bank_name?: string;
+  account_number?: string;
   pay_regime?: string;
   withholding_kind?: string;
   lines: PrintSlipLine[];
@@ -166,6 +168,10 @@ function SlipSheet({ slip, year, month, company }: { slip: PrintSlip; year: numb
         <span>성명 <strong>{slip.name}</strong></span>
         <span>시급 {won(slip.hourly_wage)}</span>
         <span>근로 {slip.work_days}일 / {hoursText(slip.basic_hours)}시간</span>
+      </div>
+      <div className="slip-who">
+        <span>입금계좌 <strong>{[slip.bank_name, slip.account_number].filter(Boolean).join(' ') || '없음'}</strong></span>
+        <span>실지급액 {won(slip.net_pay)}</span>
       </div>
       <table>
         <thead><tr><th>지급 항목</th><th>금액</th></tr></thead>
