@@ -253,6 +253,7 @@ export async function closeInboundBatch(
   token: string,
   batchId: string,
   closeType: 'am' | 'pm' = 'am',
+  closedBy?: string,
 ) {
   return fetchApi<{
     ok: boolean;
@@ -286,7 +287,7 @@ export async function closeInboundBatch(
     {
       method: 'POST',
       headers: { ...inboundHeaders(token), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ close_type: closeType }),
+      body: JSON.stringify({ close_type: closeType, ...(closedBy ? { closed_by: closedBy } : {}) }),
     }
   );
 }

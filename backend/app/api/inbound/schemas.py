@@ -75,6 +75,7 @@ class CloseRequest(BaseModel):
       'pm'  오후 최종 마감      inbound_done / grading / repairing → done (수량 확정)
     """
     close_type: str = "am"  # "am" | "pm"
+    closed_by: Optional[str] = None  # 공개 링크에서 마감하는 작업자 이름
 
 # ── 벤더 별칭 관리 ──────────────────────
 

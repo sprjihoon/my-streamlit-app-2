@@ -331,10 +331,10 @@ def close_batch(
     if close_type not in ("am", "pm"):
         raise HTTPException(status_code=400, detail="close_type은 'am' 또는 'pm'이어야 합니다.")
 
-    user = _get_user(authorization)
     with get_connection() as con:
         batch_row = con.execute(
-            "SELECT status, total_janggi_qty, total_actual_qty, total_missing_qty FROM inbound_batches WHERE id=?",
+            """SELECT status, total_janggi_qty, total_actual_qty, total_missing_qty, inbound_date
+               FROM inbound_batches WHERE id=?""",
             (batch_id,)
         ).fetchone()
         if not batch_row:
@@ -345,6 +345,16 @@ def close_batch(
 
         # ── 입고 완료: 실수량 = 정상 + 불량, 사진 처리결정 후 done ──────────
         if close_type == "am":
+            if authorization:
+                user = _get_user(authorization)
+                closer_name = user["nickname"]
+                closer_id = user["user_id"]
+            else:
+                _check_link_expiry(batch_row[4] or "")
+                closer_name = (body.closed_by or "").strip()[:50]
+                if not closer_name:
+                    return {"ok": False, "warning": "상단에 이름을 입력한 뒤 입고 확인 완료를 눌러주세요."}
+                closer_id = closer_name
             if current_status == "done":
                 return {"ok": False, "warning": "이미 입고 완료된 건입니다."}
             if current_status not in ("confirming", "ocr_pending", "inbound_done", "grading", "repairing"):
@@ -369,7 +379,7 @@ def close_batch(
                 """UPDATE inbound_batches
                    SET status='done', closed_by=?, closed_at=?, updated_at=?
                    WHERE id=?""",
-                (user["nickname"], now, now, batch_id),
+                (closer_name, now, now, batch_id),
             )
             con.commit()
 
@@ -378,7 +388,7 @@ def close_batch(
 
             add_log("inbound", "am_close",
                     f"입고 완료: {batch_id} | 실수량 {actual_sum} 정상 {normal_sum} 불량 {defect_sum} | 미매칭사진 {deleted_files}장 삭제",
-                    user["user_id"])
+                    closer_id)
             return {
                 "ok": True,
                 "close_type": "am",
@@ -393,7 +403,8 @@ def close_batch(
             }
 
         # ── 오후 마감: inbound_done / grading / repairing → done ──
-        # close_type == "pm"
+        # close_type == "pm". 양품화 최종 마감은 로그인한 사용자만 한다.
+        user = _get_user(authorization)
         if current_status == "done":
             return {"ok": False, "warning": "이미 최종 마감된 입고건입니다."}
         if current_status not in ("inbound_done", "grading", "repairing"):

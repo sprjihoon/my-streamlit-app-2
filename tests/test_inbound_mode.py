@@ -1079,3 +1079,49 @@ def test_34_web_close_finishes_when_actual_equals_normal_plus_defect(isolated_ru
     assert body["normal_qty"] == 1
     assert body["defect_qty"] == 1
     assert "양품화" not in body["message"]
+
+
+def test_34b_public_link_closes_without_returning_to_chat(isolated_runtime):
+    """당일 작업 링크에서 이름을 남기면 채팅의 입고 마감 없이 입고가 끝난다."""
+    from backend.app.api.inbound.utils import kst_today
+
+    client, _headers = _inbound_client(isolated_runtime["db"])
+    batch_id, _item_id = _seed_inbound_line(
+        isolated_runtime["db"], janggi=2, actual=2, normal=2, defect=0, confirmed=1, photo="none",
+    )
+    today = kst_today().isoformat()
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute("UPDATE inbound_batches SET inbound_date=? WHERE id=?", (today, batch_id))
+        con.commit()
+
+    nameless = client.post(f"/inbound/batches/{batch_id}/close", json={"close_type": "am"})
+    assert nameless.status_code == 200
+    assert nameless.json()["ok"] is False
+    assert "이름" in nameless.json()["warning"]
+
+    done = client.post(
+        f"/inbound/batches/{batch_id}/close",
+        json={"close_type": "am", "closed_by": "김작업"},
+    )
+    assert done.status_code == 200
+    assert done.json()["ok"] is True
+    assert done.json()["status"] == "done"
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        row = con.execute(
+            "SELECT status, closed_by FROM inbound_batches WHERE id=?",
+            (batch_id,),
+        ).fetchone()
+    assert row == ("done", "김작업")
+
+
+def test_34c_expired_public_link_cannot_close(isolated_runtime):
+    """입고일이 지난 공개 링크는 마감할 수 없다."""
+    client, _headers = _inbound_client(isolated_runtime["db"])
+    batch_id, _item_id = _seed_inbound_line(
+        isolated_runtime["db"], janggi=2, actual=2, normal=2, defect=0, confirmed=1, photo="none",
+    )
+    expired = client.post(
+        f"/inbound/batches/{batch_id}/close",
+        json={"close_type": "am", "closed_by": "김작업"},
+    )
+    assert expired.status_code == 410

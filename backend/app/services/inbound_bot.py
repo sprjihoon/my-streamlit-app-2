@@ -671,13 +671,15 @@ def _handle_photo_end(batch_id: str, user_id: str, channel_id: str) -> str:
         return (
             f"아직 제품사진을 받지 못했어요.\n"
             f"사진을 보내거나 매칭 링크에서 직접 작업해주세요.\n"
+            f"수량을 저장한 뒤 링크의 입고 확인 완료를 누르면 입고가 끝납니다.\n"
             f"매칭 링크:\n{_work_link(batch_id)}"
         )
 
     link = _work_link(batch_id)
     return (
         f"📸 제품사진 {count}장 접수 완료!\n\n"
-        f"아래 링크에서 사진을 품목에 연결해주세요.\n"
+        f"아래 링크에서 사진을 연결하고 수량을 저장하세요.\n"
+        f"입고 확인 완료를 누르면 끝입니다.\n"
         f"🔗 {link}"
     )
 

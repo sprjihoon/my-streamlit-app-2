@@ -1332,7 +1332,7 @@ export default function InboundWorkPage() {
     if (!batch) return;
     setClosing(true); setCloseMsg('');
     try {
-      const res = await closeInboundBatch(token, batch.id, closeType);
+      const res = await closeInboundBatch(token, batch.id, closeType, workerName || undefined);
       if (!res.ok && res.warning) {
         let msg = '⚠️ ' + res.warning;
         if (res.unconfirmed_items && res.unconfirmed_items.length > 0) {
@@ -1604,12 +1604,19 @@ export default function InboundWorkPage() {
           </button>
         )}
 
-        {isAdmin && canClose && (
+        {canClose && (
           <div>
             {closeMsg && (
               <div className={closeMsg.startsWith('✅') ? 'ops-note is-ok' : 'ops-note is-bad'}>{closeMsg}</div>
             )}
-            <button onClick={() => handleClose('am')} disabled={closing} className="ops-finish is-close">
+            {!isAdmin && !workerName && (
+              <div className="ops-note">상단에 이름을 입력하면 입고를 마감할 수 있습니다.</div>
+            )}
+            <button
+              onClick={() => handleClose('am')}
+              disabled={closing || (!isAdmin && !workerName)}
+              className="ops-finish is-close"
+            >
               {closing ? '처리 중…' : '✅ 입고 확인 완료'}
             </button>
           </div>
