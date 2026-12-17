@@ -100,6 +100,15 @@ def serve_photo(
 
 # ── 미매칭 inbox 사진 정리 ────────────────────────────────────
 
+def _open_batch_or_user(authorization: Optional[str], inbound_date: Optional[str]) -> None:
+    """로그인 사용자는 통과하고, 공개 링크는 입고일 자정까지만 허용한다."""
+    if authorization:
+        _get_user(authorization)
+        return
+    if inbound_date:
+        _check_link_expiry(inbound_date)
+
+
 def _cleanup_unmatched_inbox_photos(batch_id: str) -> int:
     """
     입고완료(am close) 시 item_id가 NULL인 미매칭 inbox 사진을
@@ -149,13 +158,13 @@ def list_inbox_photos(
     봇 채팅에서 수집된 미분류 제품사진 목록 반환.
     item_id가 NULL인 항목이 매칭 대상.
     """
-    _get_user(authorization)
     with get_connection() as con:
         batch_row = con.execute(
-            "SELECT id FROM inbound_batches WHERE id=?", (batch_id,)
+            "SELECT inbound_date FROM inbound_batches WHERE id=?", (batch_id,)
         ).fetchone()
         if not batch_row:
             raise HTTPException(status_code=404, detail="입고 배치를 찾을 수 없습니다.")
+        _open_batch_or_user(authorization, batch_row[0])
         rows = con.execute(
             """SELECT id, sha256, filename, stored_filename, item_id, is_deleted, created_at
                FROM inbound_product_photo_inbox
@@ -198,8 +207,17 @@ def link_inbox_photo_to_item(
     ◆ 연결 성공 후에만 photo_decision='photo' 설정
     ◆ inbox 사진과 품목이 다른 배치이면 거부
     """
-    _get_user(authorization)
     with get_connection() as con:
+        item_date = con.execute(
+            """SELECT b.inbound_date
+               FROM inbound_items i
+               JOIN inbound_batches b ON i.batch_id = b.id
+               WHERE i.id=?""",
+            (item_id,),
+        ).fetchone()
+        if not item_date:
+            raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
+        _open_batch_or_user(authorization, item_date[0])
         # inbox 사진 조회
         inbox = con.execute(
             "SELECT id, batch_id, stored_filename, is_deleted FROM inbound_product_photo_inbox WHERE id=?",
@@ -280,8 +298,17 @@ def unlink_inbox_photo_from_item(
     ◆ 해당 inbox 사진을 이 품목 외 다른 품목도 쓰지 않으면 inbox 행의 item_id → NULL
     ◆ 해제 후 다른 inbox 사진 연결 또는 업로드 사진 사용 가능
     """
-    _get_user(authorization)
     with get_connection() as con:
+        item_date = con.execute(
+            """SELECT b.inbound_date
+               FROM inbound_items i
+               JOIN inbound_batches b ON i.batch_id = b.id
+               WHERE i.id=?""",
+            (item_id,),
+        ).fetchone()
+        if not item_date:
+            raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
+        _open_batch_or_user(authorization, item_date[0])
         inbox = con.execute(
             "SELECT stored_filename FROM inbound_product_photo_inbox WHERE id=?",
             (inbox_photo_id,)

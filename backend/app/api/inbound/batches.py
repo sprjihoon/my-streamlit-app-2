@@ -186,6 +186,137 @@ def update_batch(
     return {"ok": True}
 
 
+def inbound_completion_block(con, batch_id: str) -> Optional[dict]:
+    """입고 완료를 막을 이유가 있으면 경고 내용을 반환한다. 없으면 None.
+
+    화면의 입고 확인 완료와 봇의 입고 마감이 같은 조건을 쓴다.
+    """
+    unconfirmed_rows = con.execute(
+        """SELECT id, line_no, item_name, janggi_qty
+           FROM inbound_items
+           WHERE batch_id=? AND actual_qty_confirmed=0
+           ORDER BY line_no""",
+        (batch_id,),
+    ).fetchall()
+    if unconfirmed_rows:
+        return {
+            "warning": (
+                f"수량 미확인 품목이 {len(unconfirmed_rows)}개 있습니다. "
+                "각 품목의 실입고수량을 입력하거나 '수량 전부 장끼와 동일' 버튼을 사용해주세요."
+            ),
+            "unconfirmed_count": len(unconfirmed_rows),
+            "unconfirmed_items": [
+                {"id": r[0], "line_no": r[1], "item_name": r[2], "janggi_qty": r[3]}
+                for r in unconfirmed_rows
+            ],
+        }
+
+    undecided_photo_rows = con.execute(
+        """SELECT id, line_no, item_name, actual_qty
+           FROM inbound_items
+           WHERE batch_id=? AND actual_qty >= 1 AND photo_decision IS NULL
+           ORDER BY line_no""",
+        (batch_id,),
+    ).fetchall()
+    if undecided_photo_rows:
+        return {
+            "warning": (
+                f"사진 처리결정이 없는 품목이 {len(undecided_photo_rows)}개 있습니다. "
+                "각 품목에 사진 연결·신상품·사진없음 중 하나를 선택해주세요."
+            ),
+            "undecided_photo_count": len(undecided_photo_rows),
+            "undecided_photo_items": [
+                {"id": r[0], "line_no": r[1], "item_name": r[2], "actual_qty": r[3]}
+                for r in undecided_photo_rows
+            ],
+        }
+
+    photo_no_file_rows = con.execute(
+        """SELECT i.id, i.line_no, i.item_name
+           FROM inbound_items i
+           WHERE i.batch_id=? AND i.photo_decision='photo' AND i.actual_qty >= 1
+             AND NOT EXISTS (
+                 SELECT 1 FROM inbound_item_photos p WHERE p.item_id = i.id
+             )
+           ORDER BY i.line_no""",
+        (batch_id,),
+    ).fetchall()
+    if photo_no_file_rows:
+        return {
+            "warning": (
+                f"사진 연결로 표시됐지만 실제 사진이 없는 품목이 {len(photo_no_file_rows)}개 있습니다. "
+                "사진을 업로드하거나 처리결정을 변경해주세요."
+            ),
+            "photo_no_file_count": len(photo_no_file_rows),
+            "photo_no_file_items": [
+                {"id": r[0], "line_no": r[1], "item_name": r[2]}
+                for r in photo_no_file_rows
+            ],
+        }
+
+    existing_no_product_rows = con.execute(
+        """SELECT i.id, i.line_no, i.item_name
+           FROM inbound_items i
+           WHERE i.batch_id=? AND i.photo_decision='existing' AND i.actual_qty >= 1
+             AND (
+               i.matched_barcode IS NULL
+               OR i.matched_barcode = ''
+               OR NOT EXISTS (
+                   SELECT 1 FROM repair_barcode rb WHERE rb.바코드 = i.matched_barcode
+               )
+             )
+           ORDER BY i.line_no""",
+        (batch_id,),
+    ).fetchall()
+    if existing_no_product_rows:
+        return {
+            "warning": (
+                f"기존상품 연결로 표시됐지만 상품마스터에 없는 품목이 {len(existing_no_product_rows)}개 있습니다. "
+                "바코드를 연결하거나 처리결정을 변경해주세요."
+            ),
+            "existing_no_product_count": len(existing_no_product_rows),
+            "existing_no_product_items": [
+                {"id": r[0], "line_no": r[1], "item_name": r[2]}
+                for r in existing_no_product_rows
+            ],
+        }
+
+    unbalanced = con.execute(
+        """SELECT line_no, item_name, actual_qty,
+                  COALESCE(normal_qty,0), COALESCE(defect_pending_qty,0)
+           FROM inbound_items
+           WHERE batch_id=?
+             AND status != 'missing'
+             AND (
+               actual_qty != COALESCE(normal_qty,0) + COALESCE(defect_pending_qty,0)
+               OR COALESCE(repairing_qty,0) != 0
+               OR COALESCE(repair_done_qty,0) != 0
+               OR COALESCE(unrecoverable_qty,0) != 0
+             )
+           ORDER BY line_no""",
+        (batch_id,),
+    ).fetchall()
+    if unbalanced:
+        names = ", ".join(f"{r[0]}번 {r[1] or ''}".strip() for r in unbalanced)
+        return {
+            "warning": (
+                "실수량이 정상과 불량을 합친 값과 다른 품목이 있습니다. "
+                f"{names}"
+            ),
+            "unbalanced_items": [
+                {
+                    "line_no": r[0],
+                    "item_name": r[1],
+                    "actual_qty": r[2] or 0,
+                    "normal_qty": r[3] or 0,
+                    "defect_qty": r[4] or 0,
+                }
+                for r in unbalanced
+            ],
+        }
+    return None
+
+
 @router.post("/batches/{batch_id}/close")
 def close_batch(
     batch_id: str,
@@ -219,142 +350,9 @@ def close_batch(
             if current_status not in ("confirming", "ocr_pending", "inbound_done", "grading", "repairing"):
                 return {"ok": False, "warning": f"입고 완료는 지금 상태({STATUS_LABELS.get(current_status, current_status)})에서 할 수 없습니다."}
 
-            # ── 수량 미확인 품목 차단 ────────────────────────────────────────
-            # actual_qty_confirmed=0 인 품목: 직원이 한 번도 수량을 확인하지 않은 상태
-            unconfirmed_rows = con.execute(
-                """SELECT id, line_no, item_name, janggi_qty
-                   FROM inbound_items
-                   WHERE batch_id=? AND actual_qty_confirmed=0
-                   ORDER BY line_no""",
-                (batch_id,)
-            ).fetchall()
-            if unconfirmed_rows:
-                return {
-                    "ok": False,
-                    "warning": (
-                        f"수량 미확인 품목이 {len(unconfirmed_rows)}개 있습니다. "
-                        "각 품목의 실입고수량을 입력하거나 '수량 전부 장끼와 동일' 버튼을 사용해주세요."
-                    ),
-                    "unconfirmed_count": len(unconfirmed_rows),
-                    "unconfirmed_items": [
-                        {"id": r[0], "line_no": r[1], "item_name": r[2], "janggi_qty": r[3]}
-                        for r in unconfirmed_rows
-                    ],
-                }
-
-            # ── 사진 처리결정 미완료 차단 ─────────────────────────────────────
-            # actual_qty >= 1 이면서 photo_decision 이 NULL 인 품목
-            undecided_photo_rows = con.execute(
-                """SELECT id, line_no, item_name, actual_qty
-                   FROM inbound_items
-                   WHERE batch_id=? AND actual_qty >= 1 AND photo_decision IS NULL
-                   ORDER BY line_no""",
-                (batch_id,)
-            ).fetchall()
-            if undecided_photo_rows:
-                return {
-                    "ok": False,
-                    "warning": (
-                        f"사진 처리결정이 없는 품목이 {len(undecided_photo_rows)}개 있습니다. "
-                        "각 품목에 사진 연결·신상품·사진없음 중 하나를 선택해주세요."
-                    ),
-                    "undecided_photo_count": len(undecided_photo_rows),
-                    "undecided_photo_items": [
-                        {"id": r[0], "line_no": r[1], "item_name": r[2], "actual_qty": r[3]}
-                        for r in undecided_photo_rows
-                    ],
-                }
-
-            # ── photo_decision 실제 연결관계 검증 ─────────────────────────────
-            # 'photo': 실제 연결된 사진이 최소 1장 있어야 함
-            photo_no_file_rows = con.execute(
-                """SELECT i.id, i.line_no, i.item_name
-                   FROM inbound_items i
-                   WHERE i.batch_id=? AND i.photo_decision='photo' AND i.actual_qty >= 1
-                     AND NOT EXISTS (
-                         SELECT 1 FROM inbound_item_photos p WHERE p.item_id = i.id
-                     )
-                   ORDER BY i.line_no""",
-                (batch_id,)
-            ).fetchall()
-            if photo_no_file_rows:
-                return {
-                    "ok": False,
-                    "warning": (
-                        f"사진 연결로 표시됐지만 실제 사진이 없는 품목이 {len(photo_no_file_rows)}개 있습니다. "
-                        "사진을 업로드하거나 처리결정을 변경해주세요."
-                    ),
-                    "photo_no_file_count": len(photo_no_file_rows),
-                    "photo_no_file_items": [
-                        {"id": r[0], "line_no": r[1], "item_name": r[2]}
-                        for r in photo_no_file_rows
-                    ],
-                }
-
-            # 'existing': 실제 상품마스터(repair_barcode) 연결이 있어야 함
-            # matched_barcode 가 없거나 repair_barcode 에 존재하지 않으면 차단
-            existing_no_product_rows = con.execute(
-                """SELECT i.id, i.line_no, i.item_name
-                   FROM inbound_items i
-                   WHERE i.batch_id=? AND i.photo_decision='existing' AND i.actual_qty >= 1
-                     AND (
-                       i.matched_barcode IS NULL
-                       OR i.matched_barcode = ''
-                       OR NOT EXISTS (
-                           SELECT 1 FROM repair_barcode rb WHERE rb.바코드 = i.matched_barcode
-                       )
-                     )
-                   ORDER BY i.line_no""",
-                (batch_id,)
-            ).fetchall()
-            if existing_no_product_rows:
-                return {
-                    "ok": False,
-                    "warning": (
-                        f"기존상품 연결로 표시됐지만 상품마스터에 없는 품목이 {len(existing_no_product_rows)}개 있습니다. "
-                        "바코드를 연결하거나 처리결정을 변경해주세요."
-                    ),
-                    "existing_no_product_count": len(existing_no_product_rows),
-                    "existing_no_product_items": [
-                        {"id": r[0], "line_no": r[1], "item_name": r[2]}
-                        for r in existing_no_product_rows
-                    ],
-                }
-
-            unbalanced = con.execute(
-                """SELECT line_no, item_name, actual_qty,
-                          COALESCE(normal_qty,0), COALESCE(defect_pending_qty,0)
-                   FROM inbound_items
-                   WHERE batch_id=?
-                     AND status != 'missing'
-                     AND (
-                       actual_qty != COALESCE(normal_qty,0) + COALESCE(defect_pending_qty,0)
-                       OR COALESCE(repairing_qty,0) != 0
-                       OR COALESCE(repair_done_qty,0) != 0
-                       OR COALESCE(unrecoverable_qty,0) != 0
-                     )
-                   ORDER BY line_no""",
-                (batch_id,),
-            ).fetchall()
-            if unbalanced:
-                names = ", ".join(f"{r[0]}번 {r[1] or ''}".strip() for r in unbalanced)
-                return {
-                    "ok": False,
-                    "warning": (
-                        "실수량이 정상과 불량을 합친 값과 다른 품목이 있습니다. "
-                        f"{names}"
-                    ),
-                    "unbalanced_items": [
-                        {
-                            "line_no": r[0],
-                            "item_name": r[1],
-                            "actual_qty": r[2] or 0,
-                            "normal_qty": r[3] or 0,
-                            "defect_qty": r[4] or 0,
-                        }
-                        for r in unbalanced
-                    ],
-                }
+            block = inbound_completion_block(con, batch_id)
+            if block:
+                return {"ok": False, **block}
 
             sums = con.execute(
                 """SELECT COALESCE(SUM(actual_qty),0),

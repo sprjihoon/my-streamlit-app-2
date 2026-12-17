@@ -880,40 +880,32 @@ async def _try_close(batch_id: str, user_name: str) -> str:
         return "이미 입고 완료된 건이에요."
     if batch["status"] not in ("confirming", "ocr_pending", "inbound_done", "grading", "repairing"):
         return f"현재 상태({batch['status']})에서는 마감할 수 없어요."
-
-    items = _get_items(batch_id)
-    if not items:
+    if not _get_items(batch_id):
         return "품목이 없어요. 장끼를 먼저 등록해주세요."
-    pending_lines = [
-        it for it in items
-        if not it["actual_qty_confirmed"]
-    ]
-    if pending_lines:
-        names = ", ".join(f"{it['line_no']}번" for it in pending_lines)
-        return (
-            f"아직 수량을 적지 않은 품목이 있어요. {names}\n"
-            "예: `1번 실수량 2 정상 1 불량 1`\n"
-            "불량이 없으면 `1번 정상`"
-        )
-    unbalanced = [
-        it for it in items
-        if it["status"] != "missing"
-        and (it["actual_qty"] or 0) != (it["normal_qty"] or 0) + (it["defect_qty"] or 0)
-    ]
-    if unbalanced:
-        names = ", ".join(f"{it['line_no']}번" for it in unbalanced)
-        return f"실수량이 정상과 불량의 합과 다른 품목이 있어요. {names}"
 
-    actual_sum = sum((it["actual_qty"] or 0) for it in items if it["status"] != "missing")
-    normal_sum = sum((it["normal_qty"] or 0) for it in items if it["status"] != "missing")
-    defect_sum = sum((it["defect_qty"] or 0) for it in items if it["status"] != "missing")
+    from backend.app.api.inbound.batches import inbound_completion_block
+    from backend.app.api.inbound.photos import _cleanup_unmatched_inbox_photos
+
     now = datetime.utcnow().isoformat()
     with get_connection() as con:
+        block = inbound_completion_block(con, batch_id)
+        if block:
+            return block["warning"]
+        sums = con.execute(
+            """SELECT COALESCE(SUM(actual_qty),0),
+                      COALESCE(SUM(normal_qty),0),
+                      COALESCE(SUM(defect_pending_qty),0)
+               FROM inbound_items
+               WHERE batch_id=? AND status != 'missing'""",
+            (batch_id,),
+        ).fetchone()
         con.execute(
             "UPDATE inbound_batches SET status='done', closed_by=?, closed_at=?, updated_at=? WHERE id=?",
             (user_name, now, now, batch_id),
         )
         con.commit()
+    _cleanup_unmatched_inbox_photos(batch_id)
+    actual_sum, normal_sum, defect_sum = (sums[0] or 0), (sums[1] or 0), (sums[2] or 0)
     return (
         f"✅ 입고 완료\n"
         f"실수량 {actual_sum} / 정상 {normal_sum} / 불량 {defect_sum}"

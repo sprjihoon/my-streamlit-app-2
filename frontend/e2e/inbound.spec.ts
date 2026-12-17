@@ -130,9 +130,10 @@ test('work screen records actual, normal, and defect on one line', async ({ page
 
   const inputs = page.locator('input[inputmode="numeric"]');
   await inputs.nth(0).fill('2');
+  await inputs.nth(1).fill('1');
   await inputs.nth(2).fill('1');
-  await inputs.nth(3).fill('1');
   await expect(page.getByText('실입고 2 = 정상 1 + 불량 1')).toBeVisible();
+  await expect(page.locator('div').filter({ hasText: /^미입고$/ }).last().locator('xpath=following-sibling::div[1]')).toHaveText('0');
 
   const saved = page.waitForRequest((request) => request.method() === 'PATCH' && request.url().includes('/inbound/items/item-1'));
   await page.getByRole('button', { name: '수량 저장' }).click();

@@ -138,10 +138,9 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
       : (item.normal_qty || 0)
   );
   const [defectQty,  setDefectQty]  = useState(item.defect_qty || 0);
-  const [missingQty, setMissingQty] = useState(item.missing_qty);
+  const missingQty = Math.max(0, (item.janggi_qty || 0) - (Number.isFinite(actualQty) ? actualQty : 0));
   useEffect(() => {
     setActualQty(item.actual_qty);
-    setMissingQty(item.missing_qty);
     setDefectQty(item.defect_qty || 0);
     setNormalQty(
       (item.normal_qty || 0) === 0 && (item.defect_qty || 0) === 0 && item.actual_qty > 0
@@ -235,7 +234,6 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
         actual_qty: actualQty,
         normal_qty: normalQty,
         defect_qty: defectQty,
-        missing_qty: missingQty,
         ...(workerName ? { confirmed_by: workerName } : {}),
       });
       setSaved(true);
@@ -477,9 +475,12 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
               {needsQtyConfirm && <span className="tw-bg-[#fff7ed] tw-border tw-border-solid tw-border-[#fb923c] tw-rounded-[5px] tw-text-[#ea580c] tw-text-[10px] tw-font-bold tw-py-[1px] tw-px-[5px]">수량미확인</span>}
             </div>
             <div className="tw-text-tillion-text tw-text-[16px] tw-font-bold tw-leading-[1.3] tw-break-keep">
-              {item.상품명 || item.item_name || '(품명 없음)'}
+              {item.item_name || item.상품명 || '(품명 없음)'}
             </div>
-            {item.공급처상품명 && item.공급처상품명 !== (item.상품명 || item.item_name) && (
+            {item.상품명 && item.item_name && item.상품명 !== item.item_name && (
+              <div className="tw-text-[#6d28d9] tw-text-[12px] tw-mt-[2px]">등록 상품명 {item.상품명}</div>
+            )}
+            {item.공급처상품명 && item.공급처상품명 !== (item.item_name || item.상품명) && (
               <div className="tw-text-[#6d28d9] tw-text-[12px] tw-mt-[2px]">공급처상품명 {item.공급처상품명}</div>
             )}
             {item.option_text && (
@@ -673,19 +674,12 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
             />
           </div>
           {/* 미입고 */}
-          <div>
-            <div className="tw-text-[#9ca3af] tw-text-[10px] tw-font-semibold tw-tracking-[0.3px] tw-mb-[5px] tw-text-center">미입고</div>
-            <input
-              type="number" inputMode="numeric" min={0}
-              value={missingQty}
-              onChange={e => setMissingQty(Number(e.target.value))}
-              style={{
-                width: '100%', boxSizing: 'border-box', fontSize: 26, fontWeight: 900,
-                textAlign: 'center', padding: '9px 4px',
-                border: `1.5px solid ${C.border}`, borderRadius: 10,
-                color: missingQty > 0 ? C.danger : C.textMuted, background: '#fff', outline: 'none',
-              }}
-            />
+          <div className="tw-text-center">
+            <div className="tw-text-[#9ca3af] tw-text-[10px] tw-font-semibold tw-tracking-[0.3px] tw-mb-[5px]">미입고</div>
+            <div style={{
+              background: '#f3f4f8', borderRadius: 10, fontSize: 26, fontWeight: 900, lineHeight: 1,
+              padding: '10px 6px', color: missingQty > 0 ? C.danger : '#6b7280',
+            }}>{missingQty}</div>
           </div>
         </div>
 
@@ -1303,12 +1297,9 @@ export default function InboundWorkPage() {
     try {
       const data = await getInboundBatch(tok, id);
       setBatch(data);
-      // 봇 수집 제품사진 inbox 로드 (로그인 세션만)
-      if (tok) {
-        listInboundInboxPhotos(tok, id)
-          .then(r => setInboxPhotos(r.photos))
-          .catch(() => {});
-      }
+      listInboundInboxPhotos(tok, id)
+        .then(r => setInboxPhotos(r.photos))
+        .catch(() => setInboxPhotos([]));
     } catch (e: unknown) {
       if (e instanceof ApiError && e.status === 410) {
         setExpired(true);

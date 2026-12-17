@@ -94,7 +94,9 @@ def update_item(
         if body.actual_qty < 0:
             raise HTTPException(status_code=400, detail="수량은 0 이상이어야 합니다.")
         split = ("actual_only", body.actual_qty, 0)
-    if body.missing_qty is not None:
+    # 실입고·정상·불량을 함께 저장하면 미입고는 장끼 수량에서 실입고를 뺀 값이다.
+    # 화면이 건드리지 않은 0을 보내도 그 계산을 덮지 않는다.
+    if body.missing_qty is not None and not (split and split[0] == "paired"):
         fields.append("missing_qty=?"); params.append(body.missing_qty)
     if body.status is not None:
         if body.status not in ITEM_STATUS_VALUES:

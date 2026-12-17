@@ -926,7 +926,7 @@ def test_32_bot_records_actual_normal_defect_on_the_inbound_line(isolated_runtim
     _set_pending(uid, cid, {"step": "active", "batch_id": batch_id, "vendor": "화주"})
 
     waiting = _run(handle_user_text(uid, cid, "입고 마감", "직원"))
-    assert "수량을 적지 않은" in waiting
+    assert "수량 미확인" in waiting
 
     saved = _run(handle_user_text(uid, cid, "1번 실수량 2 정상 1 불량 1", "직원"))
     assert "실수량 2" in saved
@@ -960,6 +960,81 @@ def test_32_bot_records_actual_normal_defect_on_the_inbound_line(isolated_runtim
     with sqlite3.connect(isolated_runtime["db"]) as con:
         status = con.execute("SELECT status FROM inbound_batches WHERE id=?", (batch_id,)).fetchone()[0]
     assert status == "done"
+
+
+def test_32b_bot_close_requires_photo_decision(isolated_runtime):
+    """봇 입고 마감은 화면과 같이 사진 처리결정이 없으면 완료하지 않는다."""
+    from backend.app.services.inbound_bot import _set_pending, handle_user_text
+
+    uid, cid = "user_photo", "ch_photo"
+    batch_id, _item_id = _seed_inbound_line(
+        isolated_runtime["db"], janggi=2, actual=2, normal=2, defect=0, confirmed=1, photo=None,
+    )
+    _set_pending(uid, cid, {"step": "active", "batch_id": batch_id, "vendor": "화주"})
+    reply = _run(handle_user_text(uid, cid, "입고 마감", "직원"))
+    assert "사진 처리결정" in reply
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        status = con.execute("SELECT status FROM inbound_batches WHERE id=?", (batch_id,)).fetchone()[0]
+    assert status == "confirming"
+
+
+def test_32c_paired_qty_keeps_computed_missing(isolated_runtime):
+    """실입고·정상·불량을 저장하면 미입고는 장끼 수량에서 실입고를 뺀 값이다."""
+    client, headers = _inbound_client(isolated_runtime["db"])
+    batch_id, item_id = _seed_inbound_line(isolated_runtime["db"], janggi=5)
+    saved = client.patch(
+        f"/inbound/items/{item_id}",
+        headers=headers,
+        json={"actual_qty": 2, "normal_qty": 1, "defect_qty": 1, "missing_qty": 0},
+    )
+    assert saved.status_code == 200
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        row = con.execute(
+            "SELECT missing_qty, total_missing_qty FROM inbound_items i JOIN inbound_batches b ON b.id=i.batch_id WHERE i.id=?",
+            (item_id,),
+        ).fetchone()
+    assert row == (3, 3)
+    assert batch_id
+
+
+def test_32d_public_link_can_match_inbox_photo(isolated_runtime):
+    """로그인 없이 당일 입고 링크에서 봇 사진을 품목에 연결할 수 있다."""
+    from backend.app.api.inbound.utils import kst_today
+    from backend.app.services.inbound_bot import _ensure_inbox_table
+
+    client, _headers = _inbound_client(isolated_runtime["db"])
+    today = kst_today().isoformat()
+    batch_id, item_id = _seed_inbound_line(isolated_runtime["db"], janggi=1, photo=None)
+    _ensure_inbox_table()
+    photo_id = uuid.uuid4().hex
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute("UPDATE inbound_batches SET inbound_date=? WHERE id=?", (today, batch_id))
+        con.execute(
+            """INSERT INTO inbound_product_photo_inbox
+               (id, batch_id, user_id, channel_id, sha256, filename, stored_filename, created_at)
+               VALUES (?, ?, 'u', 'c', 'abc', 'p.jpg', 'stored.jpg', CURRENT_TIMESTAMP)""",
+            (photo_id, batch_id),
+        )
+        con.commit()
+
+    listed = client.get(f"/inbound/batches/{batch_id}/inbox")
+    assert listed.status_code == 200
+    assert listed.json()["photos"][0]["id"] == photo_id
+
+    linked = client.post(
+        f"/inbound/items/{item_id}/photos/from-inbox",
+        json={"inbox_photo_id": photo_id},
+    )
+    assert linked.status_code == 201
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        decision = con.execute(
+            "SELECT photo_decision FROM inbound_items WHERE id=?", (item_id,)
+        ).fetchone()[0]
+        linked_item = con.execute(
+            "SELECT item_id FROM inbound_product_photo_inbox WHERE id=?", (photo_id,)
+        ).fetchone()[0]
+    assert decision == "photo"
+    assert linked_item == item_id
 
 
 def test_33_bot_all_normal_uses_janggi_qty(isolated_runtime):

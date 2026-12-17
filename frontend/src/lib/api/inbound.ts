@@ -80,7 +80,7 @@ export interface InboundInboxPhoto {
 }
 
 function inboundHeaders(token: string) {
-  return { Authorization: `Bearer ${token}` };
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export async function listInboundBatches(
