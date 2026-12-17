@@ -1504,42 +1504,6 @@ export default function InboundWorkPage() {
         </div>
       </div>
 
-      {inboxPhotos.length > 0 && (
-        <div className="ops-work-inner ops-inbox">
-          <SectionToggle
-            open={showInbox}
-            label={`📦 봇 수집 제품사진 (${inboxPhotos.filter(p => !p.matched).length}장 미매칭 / 총 ${inboxPhotos.length}장)`}
-            badge={
-              inboxPhotos.some(p => !p.matched)
-                ? <Badge variant="warning">매칭필요</Badge>
-                : <Badge variant="success">완료</Badge>
-            }
-            onToggle={() => setShowInbox(v => !v)}
-          />
-          {showInbox && (
-            <div className="ops-card is-pad">
-              <div className="ops-photo-grid">
-                {inboxPhotos.map(photo => (
-                  <div key={photo.id} className={photo.matched ? 'ops-photo is-matched' : 'ops-photo'}>
-                    {photo.url ? (
-                      <img
-                        src={`${API_BASE}${photo.url}`}
-                        alt={photo.filename || '제품사진'}
-                        onClick={() => window.open(`${API_BASE}${photo.url}`, '_blank')}
-                      />
-                    ) : (
-                      <div className="ops-photo-fallback">📷</div>
-                    )}
-                    <div className="ops-photo-cap">{photo.matched ? '✅ 매칭완료' : '미매칭'}</div>
-                  </div>
-                ))}
-              </div>
-              <div className="ops-help">봇 채팅에서 수집된 제품사진입니다. 품목 편집 → 바코드 선택 시 자동으로 사진 사전에 등록됩니다.</div>
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="ops-work-inner ops-work-body">
         {ocrMsg && (
           <div className={ocrMsg.startsWith('✅') ? 'ops-note is-ok' : 'ops-note is-bad'}>{ocrMsg}</div>
@@ -1630,6 +1594,42 @@ export default function InboundWorkPage() {
           </div>
         )}
       </div>
+
+      {inboxPhotos.length > 0 && (
+        <div className="ops-work-inner ops-inbox">
+          <SectionToggle
+            open={showInbox}
+            label={`📦 봇 수집 제품사진 (${inboxPhotos.filter(p => !p.matched).length}장 미매칭 / 총 ${inboxPhotos.length}장)`}
+            badge={
+              inboxPhotos.some(p => !p.matched)
+                ? <Badge variant="warning">매칭필요</Badge>
+                : <Badge variant="success">완료</Badge>
+            }
+            onToggle={() => setShowInbox(v => !v)}
+          />
+          {showInbox && (
+            <div className="ops-card is-pad">
+              <div className="ops-photo-grid">
+                {inboxPhotos.map(photo => (
+                  <div key={photo.id} className={photo.matched ? 'ops-photo is-matched' : 'ops-photo'}>
+                    {photo.url ? (
+                      <img
+                        src={`${API_BASE}${photo.url}`}
+                        alt={photo.filename || '제품사진'}
+                        onClick={() => window.open(`${API_BASE}${photo.url}`, '_blank')}
+                      />
+                    ) : (
+                      <div className="ops-photo-fallback">📷</div>
+                    )}
+                    <div className="ops-photo-cap">{photo.matched ? '✅ 매칭완료' : '미매칭'}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="ops-help">봇 채팅에서 수집된 제품사진입니다. 품목 편집 → 바코드 선택 시 자동으로 사진 사전에 등록됩니다.</div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 수동 추가 모달 */}
       {showAddModal && batch && (

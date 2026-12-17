@@ -141,6 +141,64 @@ test('work screen records actual, normal, and defect on one line', async ({ page
   expect(request.postDataJSON()).toMatchObject({ actual_qty: 2, normal_qty: 1, defect_qty: 1 });
 });
 
+test('bot inbox photos sit below the item and the finish button', async ({ page }) => {
+  await page.route('http://localhost:8000/inbound/batches/batch-1', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ...SAMPLE_BATCH,
+        items: [{
+          id: 'item-1',
+          batch_id: 'batch-1',
+          line_no: 1,
+          item_name: '티셔츠',
+          janggi_qty: 2,
+          actual_qty: 0,
+          normal_qty: 0,
+          defect_qty: 0,
+          missing_qty: 2,
+          status: 'pending',
+          status_label: '확인 전',
+          actual_qty_confirmed: false,
+          photo_decision: null,
+          photos: [],
+        }],
+      }),
+    });
+  });
+  await page.route('http://localhost:8000/inbound/batches/batch-1/inbox', async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        photos: [{ id: 'photo-1', sha256: 'abc', filename: 'shirt.jpg', stored_filename: 'shirt.jpg', url: '/inbound/photos/shirt.jpg', item_id: null, matched: false, created_at: '2026-12-10T01:00:00' }],
+        total: 1,
+        unmatched: 1,
+      }),
+    });
+  });
+  await page.goto('/inbound/batch-1');
+  const item = page.getByText('티셔츠');
+  const finish = page.getByRole('button', { name: '입고 확인 완료' });
+  const inbox = page.getByText(/봇 수집 제품사진/);
+  await expect(item).toBeVisible();
+  await expect(finish).toBeVisible();
+  await expect(inbox).toBeVisible();
+  const order = await page.evaluate(() => {
+    const textOf = (selector: string) => document.body.innerText.indexOf(selector);
+    return {
+      item: textOf('티셔츠'),
+      finish: textOf('입고 확인 완료'),
+      inbox: textOf('봇 수집 제품사진'),
+    };
+  });
+  expect(order.item).toBeGreaterThanOrEqual(0);
+  expect(order.finish).toBeGreaterThan(order.item);
+  expect(order.inbox).toBeGreaterThan(order.finish);
+});
+
 test('staff cannot see inbound delete and the next page asks for the following fifty', async ({ page }) => {
   await seedSession(page, STAFF);
   await installApi(page, STAFF);

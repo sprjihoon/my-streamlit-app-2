@@ -381,6 +381,7 @@ async def _run_ocr_and_match(batch_id: str, image_data: bytes, filename: str, ve
         UPLOAD_DIR, ensure_inbound_tables,
         _normalize_image, _run_ocr, OcrError, _match_barcode,
     )
+    from backend.app.api.inbound.ocr import _wholesale_store_name
     import uuid as _uuid
 
     ensure_inbound_tables()
@@ -398,7 +399,7 @@ async def _run_ocr_and_match(batch_id: str, image_data: bytes, filename: str, ve
     receipt_data = ocr_result.get("receipt", {})
     items_data = ocr_result.get("items", [])
 
-    wholesale = receipt_data.get("storeName")
+    wholesale = _wholesale_store_name(receipt_data.get("storeName"), vendor)
     janggi_date = receipt_data.get("orderDate")
     janggi_no = receipt_data.get("receiptNo")
 

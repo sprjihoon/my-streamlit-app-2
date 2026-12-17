@@ -81,7 +81,9 @@ JANGGI_SCHEMA: dict = {
 SYSTEM_PROMPT: str = (
     "너는 동대문 장끼(도매 영수증)를 판독하는 전문가다.\n"
     "규칙:\n"
-    "1. 상호·도매처는 장끼를 발행한 판매처다. 상단에 별도로 손글씨로 쓰인 화주사명·구매자명은 도매처로 오인하지 않는다.\n"
+    "1. 상호·도매처(storeName)는 장끼를 발행한 판매처의 인쇄된 상호만 적는다. "
+    "\"○○ 귀하\", \"○○ 귀중\", \"○○ 님\", \"○○님께\"처럼 물건을 받는 화주사·구매자 이름은 storeName에 넣지 않는다. "
+    "귀하를 지우고 그 이름을 상호로 적지도 않는다. 판매처 상호가 없으면 storeName은 null이다.\n"
     "2. 출력일시와 거래일이 함께 있으면 품목 가까이에 표시된 거래일을 orderDate로 사용한다.\n"
     "3. 품명·색상·사이즈·옵션을 가능한 범위에서 분리한다.\n"
     "4. 읽을 수 없는 글자를 추측해 확정하지 않는다. 불명확한 값은 rawText에 원문을 남기고 needsReview=true와 경고를 반환한다.\n"
@@ -105,6 +107,25 @@ class OcrError(Exception):
         self.user_msg = user_msg
         self.log_detail = log_detail
         super().__init__(user_msg)
+
+
+_RECIPIENT_STORE_RE = re.compile(r"(?:귀하|귀중|귀하님|님께|님)\s*$")
+
+
+def _wholesale_store_name(store_name, *buyers) -> Optional[str]:
+    """판매처 상호만 도매처로 남긴다.
+
+    '틸리언 귀하'처럼 받는 사람 호칭이 붙은 이름과, 이번 입고의 화주사와 같은 이름은 제외한다.
+    """
+    text = re.sub(r"\s+", " ", "" if store_name is None else str(store_name)).strip()
+    if not text or _RECIPIENT_STORE_RE.search(text):
+        return None
+    folded = re.sub(r"\s+", "", text).casefold()
+    for buyer in buyers:
+        buyer_text = re.sub(r"\s+", "", "" if buyer is None else str(buyer)).casefold()
+        if buyer_text and folded == buyer_text:
+            return None
+    return text
 
 
 def _item_text(value) -> str:
@@ -419,6 +440,9 @@ async def _run_ocr(
 
         merged_items = _merge_same_janggi_items(items)
         result["items"] = merged_items
+        receipt = result.get("receipt") or {}
+        receipt["storeName"] = _wholesale_store_name(receipt.get("storeName"))
+        result["receipt"] = receipt
 
         # 정상 성공 로그 (img_size만, base64·원문 제외)
         try:
@@ -493,7 +517,7 @@ async def run_ocr(
     receipt_data = ocr_result.get("receipt", {})
     items_data = ocr_result.get("items", [])
 
-    wholesale = receipt_data.get("storeName")
+    wholesale = _wholesale_store_name(receipt_data.get("storeName"), vendor, batch_row[1])
     janggi_date = receipt_data.get("orderDate")
     janggi_no = receipt_data.get("receiptNo")
 

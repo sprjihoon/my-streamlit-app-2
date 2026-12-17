@@ -21,6 +21,7 @@ from backend.app.api.inbound import (
     _run_ocr,
     ensure_inbound_tables,
 )
+from backend.app.api.inbound.ocr import _wholesale_store_name
 
 
 # ─────────────────────────────────────
@@ -212,6 +213,28 @@ def test_3_run_ocr_parses_structured_output(monkeypatch):
     assert len(result["items"]) == 1
     assert result["items"][0]["itemName"] == "상품A"
     assert result["items"][0]["color"] == "빨강"
+
+
+def test_3b_recipient_name_is_not_a_wholesale(monkeypatch):
+    """'틸리언 귀하'와 화주사와 같은 이름은 도매처로 남기지 않는다."""
+    assert _wholesale_store_name("틸리언 귀하") is None
+    assert _wholesale_store_name("틸리언귀하") is None
+    assert _wholesale_store_name("스프링 님께") is None
+    assert _wholesale_store_name("틸리언", "틸리언") is None
+    assert _wholesale_store_name("NODI", "틸리언") == "NODI"
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    ocr_json = _ocr_json()
+    ocr_json["receipt"]["storeName"] = "틸리언 귀하"
+    ctx = _AsyncCtx(resp=_make_api_resp(200, _api_body(ocr_json)))
+
+    async def _run():
+        with patch("httpx.AsyncClient", return_value=ctx):
+            norm, mime = _normalize_image(make_jpeg())
+            return await _run_ocr(norm, mime)
+
+    result = asyncio.run(_run())
+    assert result["receipt"]["storeName"] is None
 
 
 # ─────────────────────────────────────
