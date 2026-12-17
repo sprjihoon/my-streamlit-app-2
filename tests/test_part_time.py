@@ -872,3 +872,8 @@ def test_public_holidays_show_on_part_time_and_leave_calendars(isolated_runtime)
 
     january = client.get("/leave/calendar", params={"token": "admin-tok", "year": 2026, "month": 1})
     assert january.json()["holidays"] == {"2026-01-01": "신정"}
+
+    next_year = client.get("/leave/calendar", params={"token": "admin-tok", "year": 2027, "month": 2})
+    assert next_year.status_code == 200, next_year.text
+    assert next_year.json()["holidays"]["2027-02-07"] == "설날"
+    assert next_year.json()["holidays"]["2027-02-09"] == "설날 대체"
