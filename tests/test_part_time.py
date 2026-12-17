@@ -850,3 +850,25 @@ def test_admin_or_part_time_manager_downloads_each_slip_pdf(isolated_runtime):
     bundle_text = "".join(page.get_text() for page in fitz.open(stream=bundle.content, filetype="pdf"))
     assert "김알바" in bundle_text
     assert "박알바" in bundle_text
+
+
+def test_public_holidays_show_on_part_time_and_leave_calendars(isolated_runtime):
+    _prepare(isolated_runtime["db"])
+    client = TestClient(app)
+
+    part_time = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 12})
+    assert part_time.status_code == 200, part_time.text
+    assert part_time.json()["holidays"]["2026-12-25"] == "크리스마스"
+
+    february = client.get("/part-time/calendar", params={"token": "admin-tok", "year": 2026, "month": 2})
+    assert february.json()["holidays"]["2026-02-17"] == "설날"
+    assert "2026-01-28" not in february.json()["holidays"]
+
+    leave = client.get("/leave/calendar", params={"token": "admin-tok", "year": 2026, "month": 2})
+    assert leave.status_code == 200, leave.text
+    assert leave.json()["holidays"]["2026-02-16"] == "설날 연휴"
+    assert leave.json()["holidays"]["2026-02-17"] == "설날"
+    assert leave.json()["holidays"]["2026-02-18"] == "설날 연휴"
+
+    january = client.get("/leave/calendar", params={"token": "admin-tok", "year": 2026, "month": 1})
+    assert january.json()["holidays"] == {"2026-01-01": "신정"}

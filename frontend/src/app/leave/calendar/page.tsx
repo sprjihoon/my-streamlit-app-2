@@ -192,7 +192,7 @@ function LeaveCalendar({
                     </div>
 
                     {holidayName && (
-                      <div style={{ fontSize: '0.65rem', color: '#856404', marginBottom: '0.2rem', fontWeight: 500 }}>
+                      <div style={{ fontSize: '0.68rem', color: '#856404', marginBottom: '0.2rem', fontWeight: 700, lineHeight: 1.2 }}>
                         {holidayName}
                       </div>
                     )}

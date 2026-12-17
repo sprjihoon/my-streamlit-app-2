@@ -505,6 +505,7 @@ export default function PartTimePage() {
                 const date = day ? `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` : '';
                 const entries = day && calendar.days[date] ? calendar.days[date] : [];
                 const holidays = day ? holidayBySunday.get(date) || [] : [];
+                const publicHoliday = day ? calendar.holidays?.[date] || '' : '';
                 const dayPay = entries.reduce((sum, entry) => sum + entry.pay, 0) + holidays.reduce((sum, person) => sum + person.weekly_holiday_pay, 0);
                 const isToday = day === today.getDate() && month === today.getMonth() + 1 && year === today.getFullYear();
                 return (
@@ -517,7 +518,7 @@ export default function PartTimePage() {
                       padding: '0.35rem',
                       borderTop: '1px solid #dee2e6',
                       borderRight: index % 7 < 6 ? '1px solid #dee2e6' : 'none',
-                      background: !day ? '#fafafa' : index % 7 === 6 ? '#fff8f8' : 'white',
+                      background: !day ? '#fafafa' : publicHoliday ? '#fff9e6' : index % 7 === 6 ? '#fff8f8' : 'white',
                       outline: day && hoverDate === date ? '2px solid #0d6efd' : undefined,
                       cursor: day ? 'pointer' : 'default',
                     }}
@@ -534,6 +535,11 @@ export default function PartTimePage() {
                           }}>{day}</div>
                           <span style={{ fontSize: '0.68rem', color: '#2563eb' }}>추가</span>
                         </div>
+                        {publicHoliday && (
+                          <div style={{ fontSize: '0.68rem', color: '#856404', fontWeight: 700, marginTop: 2, lineHeight: 1.2 }}>
+                            {publicHoliday}
+                          </div>
+                        )}
                         {entries.map((entry) => (
                           <button
                             key={entry.worker_id}

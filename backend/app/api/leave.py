@@ -116,42 +116,9 @@ def ensure_leave_tables():
             except Exception:
                 pass
 
-        # 공휴일 테이블
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS holidays (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL
-            )
-        """)
+        from backend.app.services.holidays import sync_public_holidays
 
-        # 기본 공휴일 (2026년)
-        default_holidays_2026 = [
-            ("2026-01-01", "신정"),
-            ("2026-01-28", "설날 연휴"),
-            ("2026-01-29", "설날"),
-            ("2026-01-30", "설날 연휴"),
-            ("2026-03-01", "삼일절"),
-            ("2026-05-05", "어린이날"),
-            ("2026-05-25", "부처님오신날"),
-            ("2026-06-06", "현충일"),
-            ("2026-08-15", "광복절"),
-            ("2026-09-24", "추석 연휴"),
-            ("2026-09-25", "추석"),
-            ("2026-09-26", "추석 연휴"),
-            ("2026-10-03", "개천절"),
-            ("2026-10-09", "한글날"),
-            ("2026-12-25", "크리스마스"),
-        ]
-        for h_date, h_name in default_holidays_2026:
-            try:
-                con.execute(
-                    "INSERT OR IGNORE INTO holidays (date, name) VALUES (?, ?)",
-                    (h_date, h_name)
-                )
-            except Exception:
-                pass
-
+        sync_public_holidays(con)
         con.commit()
 
 

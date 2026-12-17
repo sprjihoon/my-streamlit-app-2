@@ -54,6 +54,7 @@ export interface CalendarData {
   minimum_wage: number;
   workers: Worker[];
   days: Record<string, DayEntry[]>;
+  holidays?: Record<string, string>;
   weeks: { monday: string; sunday: string; workers: WeekPerson[] }[];
   totals: PersonTotal[];
 }

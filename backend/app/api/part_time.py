@@ -16,6 +16,7 @@ from backend.app.services.part_time.calendar_actions import normalize_clock, shi
 from backend.app.services.part_time.excel import render_part_time_xlsx
 from backend.app.services.part_time.wage_ledger import render_part_time_wage_ledger_xlsx
 from backend.app.services.part_time.slip_pdf import render_part_time_slips_pdf
+from backend.app.services.holidays import holidays_between
 from backend.app.services.part_time.early_2026 import early_2026_people
 from backend.app.services.part_time.october_2026 import OCTOBER_2026_START, october_2026_people
 from logic.db import get_connection
@@ -643,6 +644,8 @@ def month_calendar(year: int, month: int, token: str):
             """,
             (range_start.isoformat(), range_end.isoformat()),
         ).fetchall()
+        public_holidays = holidays_between(con, first, last)
+        con.commit()
     hours: dict[tuple[int, str], float] = {}
     days: dict[str, list[dict]] = {}
     for worker_id, work_date, amount, start_time in rows:
@@ -743,6 +746,7 @@ def month_calendar(year: int, month: int, token: str):
         "minimum_wage": minimum_wage(year),
         "workers": workers,
         "days": days,
+        "holidays": public_holidays,
         "weeks": weeks,
         "totals": totals,
     }
