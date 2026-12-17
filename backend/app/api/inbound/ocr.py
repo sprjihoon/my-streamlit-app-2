@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import re
 import time
 import uuid
 from datetime import datetime
@@ -104,6 +105,155 @@ class OcrError(Exception):
         self.user_msg = user_msg
         self.log_detail = log_detail
         super().__init__(user_msg)
+
+
+def _item_text(value) -> str:
+    """같은 항목 비교용. 공백과 영문 대소문자만 무시한다."""
+    return re.sub(r"\s+", "", "" if value is None else str(value)).casefold()
+
+
+def _same_item_key(item: dict) -> Optional[tuple]:
+    """품명·색상·사이즈·옵션이 모두 같으면 같은 항목이다. 품명이 없으면 합치지 않는다."""
+    name = _item_text(item.get("itemName"))
+    if not name:
+        return None
+    return (
+        name,
+        _item_text(item.get("color")),
+        _item_text(item.get("size")),
+        _item_text(item.get("optionText")),
+    )
+
+
+def _as_number(value):
+    if value is None or isinstance(value, bool) or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _whole_number(value: float):
+    rounded = round(value)
+    if abs(value - rounded) < 1e-9:
+        return int(rounded)
+    return value
+
+
+def _add_warning(item: dict, message: str) -> None:
+    warnings = item.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+        item["warnings"] = warnings
+    if message not in warnings:
+        warnings.append(message)
+
+
+def _copy_ocr_item(item: dict) -> dict:
+    copied = dict(item)
+    warnings = copied.get("warnings")
+    copied["warnings"] = list(warnings) if isinstance(warnings, list) else []
+    copied["_merge_count"] = 1
+    return copied
+
+
+def _fold_same_item(target: dict, extra: dict) -> None:
+    """같은 항목의 수량·금액을 첫 줄에 합친다."""
+    target_qty = _as_number(target.get("quantity"))
+    extra_qty = _as_number(extra.get("quantity"))
+    if target_qty is None and extra_qty is None:
+        target["quantity"] = None
+    else:
+        target["quantity"] = _whole_number((target_qty or 0) + (extra_qty or 0))
+        if target_qty is None or extra_qty is None:
+            target["needsReview"] = True
+            _add_warning(target, "수량을 읽지 못한 줄이 있어 합산을 확인해야 함")
+
+    target_price = _as_number(target.get("unitPrice"))
+    extra_price = _as_number(extra.get("unitPrice"))
+    if (
+        target_price is not None
+        and extra_price is not None
+        and abs(target_price - extra_price) > 0.01
+    ):
+        target["unitPrice"] = None
+        target["needsReview"] = True
+        _add_warning(target, "같은 항목인데 단가가 달라 수량만 합산")
+    elif target_price is None and extra_price is not None:
+        target["unitPrice"] = _whole_number(extra_price)
+
+    target_amount = _as_number(target.get("amount"))
+    extra_amount = _as_number(extra.get("amount"))
+    if target_amount is None and extra_amount is None:
+        target["amount"] = None
+    else:
+        target["amount"] = _whole_number((target_amount or 0) + (extra_amount or 0))
+        if target_amount is None or extra_amount is None:
+            target["needsReview"] = True
+            _add_warning(target, "금액이 없는 줄이 있어 합산을 확인해야 함")
+
+    confidences = [
+        value for value in (
+            _as_number(target.get("confidence")),
+            _as_number(extra.get("confidence")),
+        )
+        if value is not None
+    ]
+    if confidences:
+        target["confidence"] = min(confidences)
+    if extra.get("needsReview"):
+        target["needsReview"] = True
+    for warning in extra.get("warnings") or []:
+        if isinstance(warning, str) and warning:
+            _add_warning(target, warning)
+
+    raw_parts = []
+    for raw in (target.get("rawText"), extra.get("rawText")):
+        text = " ".join(str(raw).split()) if raw else ""
+        if text and text not in raw_parts:
+            raw_parts.append(text)
+    target["rawText"] = " | ".join(raw_parts) if raw_parts else None
+
+    def _line_no(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    extra_line = _line_no(extra.get("lineNo"))
+    target_line = _line_no(target.get("lineNo"))
+    if extra_line is not None and (target_line is None or extra_line < target_line):
+        target["lineNo"] = extra_line
+    target["_merge_count"] = int(target.get("_merge_count") or 1) + 1
+
+
+def _merge_same_janggi_items(items: list) -> list:
+    """장끼에서 같은 항목이 여러 줄이면 수량과 금액을 한 줄로 합친다.
+
+    품명이 같은 것만 합친다. 색상·사이즈·옵션이 다르면 다른 항목으로 둔다.
+    품명을 읽지 못한 줄은 서로 합치지 않는다.
+    """
+    if not isinstance(items, list):
+        return []
+    merged: list[dict] = []
+    index_by_key: dict[tuple, int] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = _same_item_key(item)
+        if key is not None and key in index_by_key:
+            _fold_same_item(merged[index_by_key[key]], item)
+            continue
+        copied = _copy_ocr_item(item)
+        if key is not None:
+            index_by_key[key] = len(merged)
+        merged.append(copied)
+    for item in merged:
+        count = int(item.pop("_merge_count", 1) or 1)
+        if count > 1:
+            _add_warning(item, f"같은 항목 {count}줄 합산")
+    return merged
 
 
 def _normalize_image(raw: bytes) -> tuple:
@@ -267,6 +417,9 @@ async def _run_ocr(
             )
             raise OcrError("no_items", "품목을 찾지 못했어요. 다시 촬영하거나 직접 입력해주세요.")
 
+        merged_items = _merge_same_janggi_items(items)
+        result["items"] = merged_items
+
         # 정상 성공 로그 (img_size만, base64·원문 제외)
         try:
             norm_img = Image.open(io.BytesIO(image_bytes))
@@ -276,7 +429,7 @@ async def _run_ocr(
             norm_str = "?"
         logger.info(
             "OCR ok  model=%s elapsed=%.1fs items=%d norm=%s",
-            OCR_MODEL, elapsed, len(items), norm_str,
+            OCR_MODEL, elapsed, len(merged_items), norm_str,
         )
         return result
 

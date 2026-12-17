@@ -218,6 +218,83 @@ def test_3_run_ocr_parses_structured_output(monkeypatch):
 # Test 4 – 수기 천원 단위 → needsReview=true, "천원 단위 추정" 경고
 # ─────────────────────────────────────
 
+def _ocr_line(
+    name,
+    color,
+    size,
+    option,
+    quantity,
+    unit_price,
+    amount,
+    line_no=1,
+    raw_text=None,
+    needs_review=False,
+    warnings=None,
+):
+    return {
+        "lineNo": line_no,
+        "rawText": raw_text if raw_text is not None else name,
+        "itemName": name,
+        "color": color,
+        "size": size,
+        "optionText": option,
+        "unitPrice": unit_price,
+        "quantity": quantity,
+        "amount": amount,
+        "confidence": 0.9,
+        "needsReview": needs_review,
+        "warnings": list(warnings or []),
+    }
+
+
+def test_merge_same_items_sums_quantity():
+    """같은 품명·색상·사이즈·옵션은 한 줄로 합치고, 다른 옵션은 그대로 둔다."""
+    from backend.app.api.inbound.ocr import _merge_same_janggi_items
+
+    merged = _merge_same_janggi_items([
+        _ocr_line("상품A", "빨강", "M", None, 1, 10000, 10000, line_no=1, raw_text="상품A 1"),
+        _ocr_line("상품B", "검정", "L", None, 1, 8000, 8000, line_no=2),
+        _ocr_line("상품 A", "빨강", "m", None, 2, 10000, 20000, line_no=3, raw_text="상품A 2"),
+        _ocr_line("상품A", "파랑", "M", None, 1, 10000, 10000, line_no=4),
+        _ocr_line("", None, None, None, 1, 1000, 1000, line_no=5),
+        _ocr_line(None, None, None, None, 1, 1000, 1000, line_no=6),
+    ])
+
+    assert [item["itemName"] for item in merged] == ["상품A", "상품B", "상품A", "", None]
+    same = merged[0]
+    assert same["quantity"] == 3
+    assert same["amount"] == 30000
+    assert same["unitPrice"] == 10000
+    assert same["color"] == "빨강"
+    assert same["size"] == "M"
+    assert same["lineNo"] == 1
+    assert same["rawText"] == "상품A 1 | 상품A 2"
+    assert same["needsReview"] is False
+    assert "같은 항목 2줄 합산" in same["warnings"]
+    assert merged[1]["quantity"] == 1
+    assert merged[2]["color"] == "파랑"
+    assert "_merge_count" not in same
+
+
+def test_merge_price_conflict_keeps_summed_quantity():
+    """단가가 달라도 수량은 합치고, 단가는 비운 뒤 확인 필요로 남긴다."""
+    from backend.app.api.inbound.ocr import _merge_same_janggi_items
+
+    merged = _merge_same_janggi_items([
+        _ocr_line("상품A", "빨강", "M", "프린트", 1, 10000, 10000, line_no=1),
+        _ocr_line("상품A", "빨강", "M", "프린트", 2, 12000, 24000, line_no=2, warnings=["글자 흐림"]),
+    ])
+
+    assert len(merged) == 1
+    assert merged[0]["quantity"] == 3
+    assert merged[0]["amount"] == 34000
+    assert merged[0]["unitPrice"] is None
+    assert merged[0]["needsReview"] is True
+    assert "같은 항목인데 단가가 달라 수량만 합산" in merged[0]["warnings"]
+    assert "글자 흐림" in merged[0]["warnings"]
+    assert "같은 항목 2줄 합산" in merged[0]["warnings"]
+
+
 def test_4_handwritten_thousand_warning(monkeypatch):
     """수기 장끼 mock → needsReview=true, '천원 단위 추정' 경고 보존."""
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -656,6 +733,64 @@ def test_16_ocr_success_saves_inbound_items(isolated_runtime, monkeypatch):
     assert len(items) == 1
     assert items[0][0] == "제이가방"
     assert items[0][1] == "BC_NODI_01", "제품명 기반 바코드 매칭이 저장돼야 한다"
+
+
+def test_17_duplicate_ocr_lines_save_summed_qty(isolated_runtime, monkeypatch):
+    """같은 항목이 여러 줄이면 입고 품목 하나와 합산 수량으로 저장한다."""
+    import logic.db as logic_db
+    from backend.app.api import inbound as inbound_mod
+    from backend.app.api.inbound import ensure_inbound_tables
+    from backend.app.services.inbound_bot import _run_ocr_and_match
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    upload_dir = isolated_runtime["uploads"] / "inbound"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(inbound_mod, "UPLOAD_DIR", upload_dir)
+    ensure_inbound_tables()
+
+    batch_id = uuid.uuid4().hex
+    now = datetime.utcnow().isoformat()
+    with logic_db.get_connection() as con:
+        con.execute("""
+            INSERT INTO inbound_batches
+                (id, vendor, inbound_date, status, created_by, created_at, updated_at)
+            VALUES (?, '테스트화주', '2026-09-08', 'ocr_pending', 'test', ?, ?)
+        """, (batch_id, now, now))
+        con.commit()
+
+    ocr_json = _ocr_json()
+    ocr_json["items"] = [
+        _ocr_line("상품A", "빨강", "M", None, 1, 10000, 10000, line_no=1),
+        _ocr_line("상품A", "검정", "M", None, 4, 10000, 40000, line_no=2),
+        _ocr_line("상품A", "빨강", "M", None, 2, 10000, 20000, line_no=3),
+    ]
+    ctx = _AsyncCtx(resp=_make_api_resp(200, _api_body(ocr_json)))
+
+    async def _run():
+        with patch("httpx.AsyncClient", return_value=ctx):
+            return await _run_ocr_and_match(
+                batch_id=batch_id,
+                image_data=make_jpeg(),
+                filename="test.jpg",
+                vendor="테스트화주",
+            )
+
+    result = asyncio.run(_run())
+    assert result["item_count"] == 2
+
+    with logic_db.get_connection() as con:
+        rows = con.execute(
+            """SELECT item_name, option_text, janggi_qty
+               FROM inbound_items WHERE batch_id=? ORDER BY line_no""",
+            (batch_id,),
+        ).fetchall()
+        total = con.execute(
+            "SELECT total_janggi_qty FROM inbound_batches WHERE id=?",
+            (batch_id,),
+        ).fetchone()
+
+    assert rows == [("상품A", "빨강 M", 3), ("상품A", "검정 M", 4)]
+    assert total[0] == 7
 
 
 # ─────────────────────────────────────
