@@ -18,6 +18,7 @@ export interface WorkLog {
   출처: string | null;
   수정자: string | null;
   수정시간: string | null;
+  move_id?: number | null;
 }
 
 export interface WorkLogFilters {
@@ -138,6 +139,15 @@ export async function deleteWorkLog(id: number) {
   });
 }
 
+export async function revertJournalMove(id: number) {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+  const q = token ? `?token=${encodeURIComponent(token)}` : '';
+  return fetchApi<{ success: boolean; message: string; source_kind: string; source_id: number }>(
+    `/journal-moves/${id}/revert${q}`,
+    { method: 'POST' },
+  );
+}
+
 export async function moveWorkLogToRepair(id: number, data: {
   바코드?: string;
   제품명?: string;
@@ -156,6 +166,7 @@ export async function moveWorkLogToRepair(id: number, data: {
     작업: string;
     수량: number;
     비용: number;
+    move_id: number;
   }>(`/work-log/${id}/move-to-repair${q}`, {
     method: 'POST',
     body: JSON.stringify(data),

@@ -27,6 +27,7 @@ export interface RepairLog {
   before_image: string | null;
   after_image: string | null;
   extra_images?: string[] | null;
+  move_id?: number | null;
 }
 
 export interface RepairLogFilters {
@@ -143,6 +144,7 @@ export async function moveRepairLogToWork(id: number) {
     수량: number;
     단가: number;
     합계: number;
+    move_id: number;
   }>(`/repair-log/${id}/move-to-work${q}`, { method: 'POST' });
 }
 

@@ -19,6 +19,7 @@ import {
   lookupRepairBarcode,
   autoFillDefectFromBarcode,
   moveDefectLogToWork,
+  revertJournalMove,
   getRepairCatalog,
   getRepairCatalogPrice,
   DefectLog,
@@ -124,6 +125,8 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
   const [editing, setEditing] = useState<DefectLog | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [moving, setMoving] = useState<DefectLog | null>(null);
+  const [undoMoveId, setUndoMoveId] = useState<number | null>(null);
+  const [revertId, setRevertId] = useState<number | null>(null);
   const [moveWorkName, setMoveWorkName] = useState('');
   const [movePrice, setMovePrice] = useState('');
   const [moveWorks, setMoveWorks] = useState<RepairWorkType[]>([]);
@@ -354,6 +357,12 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
           </div>
         </div>
 
+        {undoMoveId != null && (
+          <p style={{ margin: '0 0 8px', fontSize: '0.9rem' }}>
+            방금 옮긴 일지를 되돌릴 수 있습니다.
+            <button type="button" onClick={() => setRevertId(undoMoveId)} style={{ ...btn('#b45309'), marginLeft: 8, padding: '0.25rem 0.55rem', fontSize: '0.75rem' }}>되돌리기</button>
+          </p>
+        )}
         <Card title="">
           {loading ? <Loading /> : logs.length === 0 ? (
             <p style={{ color: '#666' }}>불량일지가 없습니다.</p>
@@ -417,6 +426,9 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                           </div>
                         </td>
                         <td>
+                          {log.move_id != null && (
+                            <button onClick={() => setRevertId(log.move_id ?? null)} style={{ ...btn('#b45309'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>되돌리기</button>
+                          )}
                           <button onClick={() => setEditing(log)} style={{ ...btn('#3b82f6'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>수정</button>
                           <button
                             onClick={() => { setMoving(log); setMoveWorkName(''); setMovePrice(''); }}
@@ -457,6 +469,31 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
           onSaved={() => { setEditing(null); load(); }}
           onMessage={onMessage}
         />
+      )}
+      {revertId != null && (
+        <Modal title="이동 되돌리기" onClose={() => setRevertId(null)}>
+          <p style={{ marginBottom: 16 }}>옮기기 전 일지로 되돌립니다. 이동으로 생긴 이 줄은 빠집니다.</p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button onClick={() => setRevertId(null)} className="btn btn-ghost">취소</button>
+            <button
+              style={btn('#b45309')}
+              onClick={async () => {
+                try {
+                  const res = await revertJournalMove(revertId);
+                  setUndoMoveId(null);
+                  setRevertId(null);
+                  onMessage({ type: 'success', text: res.message });
+                  load();
+                } catch (e) {
+                  onMessage({ type: 'error', text: e instanceof Error ? e.message : '되돌리지 못했습니다.' });
+                  setRevertId(null);
+                }
+              }}
+            >
+              되돌리기
+            </button>
+          </div>
+        </Modal>
       )}
       {moving && (
         <Modal title="작업일지로 이동" onClose={() => { if (!moveSaving) setMoving(null); }}>
@@ -503,6 +540,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                     작업명: moveWorkName.trim(),
                     단가: Number(movePrice),
                   });
+                  setUndoMoveId(res.move_id);
                   onMessage({ type: 'success', text: res.message });
                   setMoving(null);
                   load();

@@ -17,6 +17,7 @@ import {
   updateWorkLog, 
   deleteWorkLog,
   moveWorkLogToRepair,
+  revertJournalMove,
   getRepairBarcodes,
   WorkLog, 
   WorkLogFilters, 
@@ -31,7 +32,8 @@ export default function WorkLogPage() {
   const [stats, setStats] = useState<WorkLogStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string; moveId?: number } | null>(null);
+  const [revertId, setRevertId] = useState<number | null>(null);
 
   // 당월 기본값 설정
   const getDefaultDates = () => {
@@ -252,7 +254,7 @@ export default function WorkLogPage() {
         바코드: moveChoice.바코드,
         불량명: moveDefect.trim() || undefined,
       });
-      setMessage({ type: 'success', text: res.message });
+      setMessage({ type: 'success', text: res.message, moveId: res.move_id });
       setMovingLog(null);
       await loadData();
     } catch (err) {
@@ -343,11 +345,21 @@ export default function WorkLogPage() {
       <PageHeader title="작업일지" />
 
       {message && (
-        <Alert 
-          type={message.type} 
-          message={message.text} 
-          onClose={() => setMessage(null)} 
-        />
+        <Alert
+          type={message.type}
+          onClose={() => setMessage(null)}
+        >
+          <span>{message.text}</span>
+          {message.moveId != null && (
+            <button
+              type="button"
+              onClick={() => setRevertId(message.moveId ?? null)}
+              style={{ marginLeft: 12, padding: '0.2rem 0.55rem', background: '#b45309', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer' }}
+            >
+              되돌리기
+            </button>
+          )}
+        </Alert>
       )}
 
       {error && (
@@ -505,7 +517,24 @@ export default function WorkLogPage() {
                     <td>
                       {formatDateTime(log.수정시간)}
                     </td>
-                    <td className="tw-text-center">
+                    <td className="tw-text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {log.move_id != null && (
+                        <button
+                          onClick={() => setRevertId(log.move_id ?? null)}
+                          style={{
+                            padding: '0.25rem 0.5rem',
+                            marginRight: '0.25rem',
+                            backgroundColor: '#b45309',
+                            color: 'white',
+                            border: 'none',
+                            borderRadius: '4px',
+                            cursor: 'pointer',
+                            fontSize: '0.75rem',
+                          }}
+                        >
+                          되돌리기
+                        </button>
+                      )}
                       <button
                         onClick={() => handleEdit(log)}
                         style={{
@@ -1058,6 +1087,37 @@ export default function WorkLogPage() {
                 }}
               >
                 {moveSaving ? '옮기는 중...' : '수선일지로 이동'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {revertId != null && (
+        <div style={{
+          position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
+        }}>
+          <div style={{ backgroundColor: 'white', padding: '1.5rem', borderRadius: '8px', maxWidth: '400px', width: '90%' }}>
+            <h2 style={{ fontSize: '1.25rem', fontWeight: 'bold', marginBottom: '1rem' }}>이동 되돌리기</h2>
+            <p style={{ marginBottom: '1rem' }}>옮기기 전 일지로 되돌립니다. 이동으로 생긴 이 줄은 빠집니다.</p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button onClick={() => setRevertId(null)} style={{ padding: '0.5rem 1rem', backgroundColor: '#6b7280', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>취소</button>
+              <button
+                onClick={async () => {
+                  try {
+                    const res = await revertJournalMove(revertId);
+                    setMessage({ type: 'success', text: res.message });
+                    setRevertId(null);
+                    await loadData();
+                  } catch (err) {
+                    setMessage({ type: 'error', text: err instanceof Error ? err.message : '되돌리지 못했습니다.' });
+                    setRevertId(null);
+                  }
+                }}
+                style={{ padding: '0.5rem 1rem', backgroundColor: '#b45309', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+              >
+                되돌리기
               </button>
             </div>
           </div>

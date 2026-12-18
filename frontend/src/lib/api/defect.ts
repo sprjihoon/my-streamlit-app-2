@@ -25,6 +25,7 @@ export interface DefectLog {
   처리결과: string | null;
   수정자: string | null;
   수정시간: string | null;
+  move_id?: number | null;
 }
 
 export interface DefectLogFilters {
@@ -143,6 +144,7 @@ export async function moveDefectLogToWork(id: number, data: { 작업명: string;
     수량: number;
     단가: number;
     합계: number;
+    move_id: number;
   }>(`/defect-log/${id}/move-to-work${q}`, {
     method: 'POST',
     body: JSON.stringify(data),

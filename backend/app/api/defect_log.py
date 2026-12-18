@@ -434,6 +434,8 @@ async def list_logs(
         })
     with get_connection() as con:
         overlay_barcode_names(con, logs)
+    from backend.app.services.journal_move import attach_move_ids
+    attach_move_ids(logs, "defect_log")
 
     return {
         "logs": logs,
@@ -602,6 +604,14 @@ async def move_defect_log_to_work(
             ),
         )
         work_id = int(cur.lastrowid)
+        from backend.app.services.journal_move import record_journal_move
+        move_id = record_journal_move(
+            con,
+            source_kind="defect_log",
+            source_row=source,
+            dest_kind="work_log",
+            dest_id=work_id,
+        )
         con.execute(
             """INSERT INTO work_log_history
                (log_id, action, 날짜, 업체명, 분류, 단가, 수량, 합계, 작성자, 변경자, 변경시간, 변경사유)
@@ -641,6 +651,7 @@ async def move_defect_log_to_work(
         "수량": qty,
         "단가": unit,
         "합계": unit * qty,
+        "move_id": move_id,
     }
 
 

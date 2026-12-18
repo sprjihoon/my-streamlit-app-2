@@ -223,7 +223,10 @@ async def get_work_logs(
             "수정자": row.get('수정자') if pd.notna(row.get('수정자')) else None,
             "수정시간": str(row['수정시간']) if pd.notna(row.get('수정시간')) else None,
         })
-    
+
+    from backend.app.services.journal_move import attach_move_ids
+    attach_move_ids(logs, "work_log")
+
     return {
         "logs": logs,
         "total": total,
@@ -601,6 +604,14 @@ async def move_work_log_to_repair(
             ),
         )
         repair_id = cur.lastrowid
+        from backend.app.services.journal_move import record_journal_move
+        move_id = record_journal_move(
+            con,
+            source_kind="work_log",
+            source_row=source,
+            dest_kind="repair_work_log",
+            dest_id=int(repair_id),
+        )
         con.execute(
             """INSERT INTO work_log_history
                (log_id, action, 날짜, 업체명, 분류, 단가, 수량, 합계, 작성자, 변경자, 변경시간, 변경사유, works_user_id)
@@ -642,6 +653,7 @@ async def move_work_log_to_repair(
         "작업": work_name,
         "수량": qty,
         "비용": cost,
+        "move_id": move_id,
     }
 
 

@@ -114,6 +114,62 @@ test('work log move searches the barcode catalog and sends the chosen product', 
   await expect(page.getByText('수선작업일지로 옮겼습니다.')).toBeVisible();
 });
 
+test('work log row from a move can be sent back', async ({ page }) => {
+  const row = {
+    id: 12,
+    날짜: '2026-12-11',
+    업체명: '베으',
+    분류: '박음질수선',
+    단가: 700,
+    수량: 2,
+    합계: 1400,
+    비고1: '메모',
+    작성자: '윤혜준',
+    저장시간: '2026-12-11T03:54:32',
+    출처: 'bot',
+    수정자: null,
+    수정시간: null,
+    move_id: 9,
+  };
+  await page.route('http://localhost:8000/work-log**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/work-log/stats') return route.fallback();
+    if (route.request().method() === 'GET' && url.pathname === '/work-log') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          logs: [row],
+          total: 1,
+          filters: { vendors: ['베으'], work_types: ['박음질수선'], authors: ['윤혜준'], sources: ['bot'] },
+        }),
+      });
+    }
+    return route.fallback();
+  });
+  await page.route('http://localhost:8000/journal-moves/9/revert**', async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: true,
+        message: '수선작업일지로 되돌렸습니다.',
+        source_kind: 'repair_work_log',
+        source_id: 40,
+      }),
+    });
+  });
+
+  await page.goto('/work-log');
+  await page.getByRole('button', { name: '되돌리기' }).click();
+  const reverted = page.waitForRequest((request) => (
+    request.method() === 'POST' && request.url().includes('/journal-moves/9/revert')
+  ));
+  await page.getByRole('heading', { name: '이동 되돌리기' }).locator('xpath=..').getByRole('button', { name: '되돌리기' }).click();
+  await reverted;
+  await expect(page.getByText('수선작업일지로 되돌렸습니다.')).toBeVisible();
+});
+
 test('repair log move sends the row to the work log', async ({ page }) => {
   const row = {
     id: 40,
