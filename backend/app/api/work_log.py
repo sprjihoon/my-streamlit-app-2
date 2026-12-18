@@ -44,6 +44,13 @@ class WorkLogCreate(BaseModel):
     works_user_id: Optional[str] = None
 
 
+class MoveWorkLogToRepair(BaseModel):
+    """작업일지를 수선일지로 옮길 때 제품바코드에서 고른 정보."""
+    바코드: Optional[str] = None
+    제품명: Optional[str] = None
+    불량명: Optional[str] = None
+
+
 class WorkLogUpdate(BaseModel):
     """작업일지 수정 모델"""
     날짜: Optional[str] = None
@@ -456,6 +463,186 @@ async def cleanup_null_uploads():
         con.commit()
 
     return {"deleted": before, "message": "work_log 업로드 기록 삭제 완료. 이제 같은 파일 재업로드 가능."}
+
+
+def _catalog_match(con, query: str) -> tuple[Optional[dict], list]:
+    """바코드는 정확히, 제품명은 하나만 같을 때 매칭한다. 여러 개면 후보만 돌려준다."""
+    from backend.app.api.repair_log.common import _lookup_barcode
+
+    text = (query or "").strip()
+    if not text:
+        return None, []
+    exact = _lookup_barcode(con, text)
+    if exact:
+        return exact, []
+    like = f"%{text}%"
+    rows = con.execute(
+        """SELECT 바코드 FROM repair_barcode
+           WHERE IFNULL(바코드,'') LIKE ?
+              OR IFNULL(제품명,'') LIKE ?
+              OR IFNULL(상품명,'') LIKE ?
+              OR IFNULL(공급처상품명,'') LIKE ?
+              OR IFNULL(옵션,'') LIKE ?
+           ORDER BY 저장시간 DESC, 바코드
+           LIMIT 8""",
+        (like, like, like, like, like),
+    ).fetchall()
+    found = []
+    for row in rows:
+        item = _lookup_barcode(con, row[0])
+        if item:
+            found.append(item)
+    folded = text.casefold()
+    named = [
+        item for item in found
+        if folded in {
+            (item.get("제품명") or "").strip().casefold(),
+            (item.get("상품명") or "").strip().casefold(),
+            (item.get("공급처상품명") or "").strip().casefold(),
+        }
+    ]
+    pool = named or found
+    if len(pool) == 1:
+        return pool[0], []
+    return None, pool
+
+
+def _public_product(item: dict) -> dict:
+    return {
+        "바코드": item.get("바코드"),
+        "업체명": item.get("업체명"),
+        "제품명": item.get("제품명"),
+        "상품명": item.get("상품명"),
+        "옵션": item.get("옵션"),
+        "공급처상품명": item.get("공급처상품명"),
+    }
+
+
+@router.post("/{log_id}/move-to-repair")
+async def move_work_log_to_repair(
+    log_id: int,
+    body: MoveWorkLogToRepair,
+    token: Optional[str] = Query(None),
+):
+    """작업일지 한 건을 제품바코드에 맞춰 수선일지로 옮기고 작업일지에서는 뺀다."""
+    from backend.app.api.repair_log.common import ensure_repair_tables
+    from backend.app.services.repair_catalog import resolve_defect, resolve_work_type
+
+    ensure_work_log_columns()
+    ensure_repair_tables()
+    barcode = (body.바코드 or "").strip()
+    product_query = (body.제품명 or "").strip()
+    if not barcode and not product_query:
+        raise HTTPException(status_code=400, detail="바코드 또는 제품명을 입력하세요.")
+
+    editor = _editor_name(token)
+    with get_connection() as con:
+        cols = [c[1] for c in con.execute("PRAGMA table_info(work_log)").fetchall()]
+        existing = con.execute("SELECT * FROM work_log WHERE id = ?", (log_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="작업일지를 찾을 수 없습니다.")
+        source = dict(zip(cols, existing))
+        work_name = (source.get("분류") or "").strip()
+        if not work_name:
+            raise HTTPException(status_code=400, detail="작업 종류가 없는 일지는 옮길 수 없습니다.")
+        if source.get("단가") is None:
+            raise HTTPException(status_code=400, detail="단가가 없는 일지는 옮길 수 없습니다.")
+
+        if barcode:
+            from backend.app.api.repair_log.common import _lookup_barcode
+            matched = _lookup_barcode(con, barcode)
+            if not matched:
+                raise HTTPException(status_code=400, detail="등록되지 않은 바코드입니다. 제품바코드에서 선택하세요.")
+        else:
+            matched, choices = _catalog_match(con, product_query)
+            if choices:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "같은 제품이 여러 개입니다. 바코드를 선택하세요.",
+                        "candidates": [_public_product(item) for item in choices],
+                    },
+                )
+            if not matched:
+                raise HTTPException(status_code=400, detail="제품바코드에서 찾을 수 없습니다.")
+
+        vendor = (matched.get("업체명") or source.get("업체명") or "").strip()
+        product = (matched.get("제품명") or matched.get("상품명") or "").strip()
+        if not vendor or not product:
+            raise HTTPException(status_code=400, detail="제품바코드에 업체명과 제품명이 없습니다.")
+        resolved = resolve_work_type(work_name)
+        if resolved:
+            work_name = resolved["작업명"]
+        defect = (body.불량명 or "").strip() or None
+        resolved_defect = resolve_defect(defect)
+        if resolved_defect:
+            defect = resolved_defect["불량명"]
+        qty = int(source.get("수량") or 1)
+        cost = int(source.get("단가") or 0)
+        saved_at = source.get("저장시간") or datetime.now().isoformat()
+        cur = con.execute(
+            """INSERT INTO repair_work_log
+               (날짜, 업체명, 제품명, 옵션, 바코드, 불량명, 작업, 수량, 비용, 비고, 작성자, 저장시간, 출처)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                source.get("날짜"),
+                vendor,
+                product,
+                matched.get("옵션"),
+                matched.get("바코드"),
+                defect,
+                work_name,
+                qty,
+                cost,
+                source.get("비고1"),
+                source.get("작성자"),
+                saved_at,
+                source.get("출처") or "manual",
+            ),
+        )
+        repair_id = cur.lastrowid
+        con.execute(
+            """INSERT INTO work_log_history
+               (log_id, action, 날짜, 업체명, 분류, 단가, 수량, 합계, 작성자, 변경자, 변경시간, 변경사유, works_user_id)
+               VALUES (?, 'delete', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                log_id,
+                source.get("날짜"),
+                source.get("업체명"),
+                source.get("분류"),
+                source.get("단가"),
+                source.get("수량"),
+                source.get("합계"),
+                source.get("작성자"),
+                editor,
+                datetime.now().isoformat(),
+                f"수선작업일지 {repair_id}로 이동",
+                source.get("works_user_id"),
+            ),
+        )
+        con.execute("DELETE FROM work_log WHERE id = ?", (log_id,))
+        con.commit()
+
+    add_log(
+        action_type="작업일지_수선이동",
+        target_type="repair_work_log",
+        target_id=str(repair_id),
+        target_name=f"{vendor} {product}",
+        user_nickname=editor,
+        details=f"작업일지 {log_id} → 수선일지 {repair_id}",
+    )
+    return {
+        "success": True,
+        "repair_id": repair_id,
+        "message": "수선작업일지로 옮겼습니다.",
+        "업체명": vendor,
+        "제품명": product,
+        "옵션": matched.get("옵션"),
+        "바코드": matched.get("바코드"),
+        "작업": work_name,
+        "수량": qty,
+        "비용": cost,
+    }
 
 
 @router.delete("/{log_id}")

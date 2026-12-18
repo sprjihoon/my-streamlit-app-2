@@ -16,9 +16,12 @@ import {
   createWorkLog,
   updateWorkLog, 
   deleteWorkLog,
+  moveWorkLogToRepair,
+  getRepairBarcodes,
   WorkLog, 
   WorkLogFilters, 
-  WorkLogStats 
+  WorkLogStats,
+  RepairBarcode,
 } from '@/lib/api';
 import { downloadWorkLogExcel } from '@/lib/workLogExcel';
 
@@ -56,6 +59,13 @@ export default function WorkLogPage() {
 
   // 편집 모달 상태
   const [editingLog, setEditingLog] = useState<WorkLog | null>(null);
+  const [movingLog, setMovingLog] = useState<WorkLog | null>(null);
+  const [moveQuery, setMoveQuery] = useState('');
+  const [moveResults, setMoveResults] = useState<RepairBarcode[]>([]);
+  const [movePick, setMovePick] = useState<RepairBarcode | null>(null);
+  const [moveDefect, setMoveDefect] = useState('');
+  const [moveSearching, setMoveSearching] = useState(false);
+  const [moveSaving, setMoveSaving] = useState(false);
   const [editForm, setEditForm] = useState({
     날짜: '',
     업체명: '',
@@ -190,6 +200,68 @@ export default function WorkLogPage() {
       });
     } finally {
       setEditSaving(false);
+    }
+  };
+
+  function openMove(log: WorkLog) {
+    setMovingLog(log);
+    setMoveQuery('');
+    setMoveResults([]);
+    setMovePick(null);
+    setMoveDefect('');
+  }
+
+  useEffect(() => {
+    if (!movingLog) return;
+    const q = moveQuery.trim();
+    if (!q) {
+      setMoveResults([]);
+      setMoveSearching(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setMoveSearching(true);
+      getRepairBarcodes({ q, limit: 8 })
+        .then((res) => {
+          if (!cancelled) setMoveResults(res.items || []);
+        })
+        .catch(() => {
+          if (!cancelled) setMoveResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setMoveSearching(false);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [movingLog, moveQuery]);
+
+  const moveChoice = movePick ?? (moveResults.length === 1 ? moveResults[0] : null);
+
+  const handleMove = async () => {
+    if (!movingLog || !moveChoice) {
+      setMessage({ type: 'error', text: '바코드 또는 제품명으로 검색한 뒤 제품을 선택하세요.' });
+      return;
+    }
+    setMoveSaving(true);
+    try {
+      const res = await moveWorkLogToRepair(movingLog.id, {
+        바코드: moveChoice.바코드,
+        불량명: moveDefect.trim() || undefined,
+      });
+      setMessage({ type: 'success', text: res.message });
+      setMovingLog(null);
+      await loadData();
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : '수선일지로 옮기지 못했습니다.',
+      });
+    } finally {
+      setMoveSaving(false);
     }
   };
 
@@ -448,6 +520,21 @@ export default function WorkLogPage() {
                         }}
                       >
                         수정
+                      </button>
+                      <button
+                        onClick={() => openMove(log)}
+                        style={{
+                          padding: '0.25rem 0.5rem',
+                          marginRight: '0.25rem',
+                          backgroundColor: '#7c3aed',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          fontSize: '0.75rem',
+                        }}
+                      >
+                        이동
                       </button>
                       <button
                         onClick={() => setDeletingId(log.id)}
@@ -847,6 +934,130 @@ export default function WorkLogPage() {
                 }}
               >
                 {editSaving ? '저장 중...' : '저장'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {movingLog && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(0,0,0,0.5)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+        }}>
+          <div style={{
+            backgroundColor: 'white',
+            padding: '1.5rem',
+            borderRadius: '8px',
+            maxWidth: '520px',
+            width: '90%',
+            maxHeight: '85vh',
+            overflowY: 'auto',
+          }}>
+            <h2 style={{ fontSize: '1.25rem', fontWeight: 'bold', marginBottom: '0.5rem' }}>
+              수선일지로 이동
+            </h2>
+            <p style={{ marginBottom: '0.75rem', color: '#374151', fontSize: '0.9rem' }}>
+              {movingLog.날짜} · {movingLog.업체명} · {movingLog.분류} · {movingLog.수량}개 · {formatPrice(movingLog.단가)}
+            </p>
+            <p style={{ marginBottom: '0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>
+              바코드나 제품명을 입력하면 제품바코드에서 찾아 업체, 상품명, 옵션을 붙입니다. 작업일지의 날짜, 작업, 수량, 단가는 그대로 옮겨지고 이 줄은 작업일지에서 빠집니다.
+            </p>
+            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.25rem' }}>
+              바코드 또는 제품명
+            </label>
+            <input
+              value={moveQuery}
+              onChange={(e) => { setMoveQuery(e.target.value); setMovePick(null); }}
+              placeholder="바코드번호 또는 제품명"
+              className="ui-control"
+              style={{ width: '100%', marginBottom: '0.5rem' }}
+            />
+            {moveSearching && <p className="caption">검색 중…</p>}
+            {!moveSearching && moveQuery.trim() && moveResults.length === 0 && (
+              <p style={{ color: '#b42318', fontSize: '0.85rem' }}>제품바코드에 없습니다.</p>
+            )}
+            {moveResults.length > 0 && (
+              <div style={{ border: '1px solid #e5e7eb', borderRadius: '6px', marginBottom: '0.75rem' }}>
+                {moveResults.map((item) => {
+                  const active = moveChoice?.바코드 === item.바코드;
+                  return (
+                    <button
+                      key={item.바코드}
+                      type="button"
+                      onClick={() => setMovePick(item)}
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '0.5rem 0.75rem',
+                        border: 'none',
+                        borderBottom: '1px solid #f3f4f6',
+                        background: active ? '#ede9fe' : 'white',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ fontWeight: 600 }}>{item.상품명 || item.제품명}</div>
+                      <div style={{ fontSize: '0.75rem', color: '#6b7280' }}>
+                        {item.업체명}{item.옵션 ? ` · ${item.옵션}` : ''} · {item.바코드}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {moveChoice && (
+              <p style={{ fontSize: '0.85rem', marginBottom: '0.75rem' }}>
+                수선일지에는 {moveChoice.업체명} / {moveChoice.상품명 || moveChoice.제품명}
+                {moveChoice.옵션 ? ` / ${moveChoice.옵션}` : ''} / {movingLog.분류} {movingLog.수량}개로 저장됩니다.
+              </p>
+            )}
+            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.25rem' }}>
+              불량명 (선택)
+            </label>
+            <input
+              value={moveDefect}
+              onChange={(e) => setMoveDefect(e.target.value)}
+              className="ui-control"
+              style={{ width: '100%', marginBottom: '1rem' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                onClick={() => setMovingLog(null)}
+                disabled={moveSaving}
+                style={{
+                  padding: '0.5rem 1rem',
+                  backgroundColor: '#6b7280',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                }}
+              >
+                취소
+              </button>
+              <button
+                onClick={handleMove}
+                disabled={moveSaving || !moveChoice}
+                style={{
+                  padding: '0.5rem 1rem',
+                  backgroundColor: '#7c3aed',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: moveSaving || !moveChoice ? 'not-allowed' : 'pointer',
+                  opacity: moveSaving || !moveChoice ? 0.7 : 1,
+                }}
+              >
+                {moveSaving ? '옮기는 중...' : '수선일지로 이동'}
               </button>
             </div>
           </div>

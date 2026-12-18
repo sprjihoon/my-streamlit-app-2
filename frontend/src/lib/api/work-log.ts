@@ -138,6 +138,30 @@ export async function deleteWorkLog(id: number) {
   });
 }
 
+export async function moveWorkLogToRepair(id: number, data: {
+  바코드?: string;
+  제품명?: string;
+  불량명?: string;
+}) {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+  const q = token ? `?token=${encodeURIComponent(token)}` : '';
+  return fetchApi<{
+    success: boolean;
+    repair_id: number;
+    message: string;
+    업체명: string;
+    제품명: string;
+    옵션: string | null;
+    바코드: string;
+    작업: string;
+    수량: number;
+    비용: number;
+  }>(`/work-log/${id}/move-to-repair${q}`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
 export function getWorkLogExportUrl(
   startDate: string,
   endDate: string,

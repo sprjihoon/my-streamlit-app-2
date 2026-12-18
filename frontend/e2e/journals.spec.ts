@@ -30,6 +30,90 @@ for (const [path, heading] of JOURNALS) {
   });
 }
 
+test('work log move searches the barcode catalog and sends the chosen product', async ({ page }) => {
+  const row = {
+    id: 11,
+    날짜: '2026-12-11',
+    업체명: '베으',
+    분류: '박음질수선',
+    단가: 700,
+    수량: 2,
+    합계: 1400,
+    비고1: null,
+    작성자: '윤혜준',
+    저장시간: '2026-12-11T03:54:32',
+    출처: 'bot',
+    수정자: null,
+    수정시간: null,
+  };
+  await page.route('http://localhost:8000/work-log**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/work-log/stats') return route.fallback();
+    if (route.request().method() === 'POST' && url.pathname === '/work-log/11/move-to-repair') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          repair_id: 40,
+          message: '수선작업일지로 옮겼습니다.',
+          업체명: '자체제작_베으',
+          제품명: '립패딩',
+          옵션: '블랙',
+          바코드: 'BC1',
+          작업: '박음질수선',
+          수량: 2,
+          비용: 700,
+        }),
+      });
+    }
+    if (route.request().method() === 'GET' && url.pathname === '/work-log') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          logs: [row],
+          total: 1,
+          filters: { vendors: ['베으'], work_types: ['박음질수선'], authors: ['윤혜준'], sources: ['bot'] },
+        }),
+      });
+    }
+    return route.fallback();
+  });
+  await page.route('http://localhost:8000/repair-log/barcodes**', async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        items: [{
+          바코드: 'BC1',
+          업체명: '자체제작_베으',
+          제품명: '립패딩',
+          상품명: '립 패딩',
+          옵션: '블랙',
+          도매처: null,
+          출처: null,
+          저장시간: null,
+        }],
+        total: 1,
+        filters: { vendors: [] },
+      }),
+    });
+  });
+
+  await page.goto('/work-log');
+  await page.getByRole('button', { name: '이동' }).click();
+  await page.getByPlaceholder('바코드번호 또는 제품명').fill('립패딩');
+  await expect(page.getByRole('button', { name: /립 패딩/ })).toBeVisible();
+  const moved = page.waitForRequest((request) => (
+    request.method() === 'POST' && request.url().includes('/work-log/11/move-to-repair')
+  ));
+  await page.getByRole('button', { name: '수선일지로 이동' }).click();
+  const request = await moved;
+  expect(request.postDataJSON()).toMatchObject({ 바코드: 'BC1' });
+  await expect(page.getByText('수선작업일지로 옮겼습니다.')).toBeVisible();
+});
+
 test('journal delete confirmation can be dismissed', async ({ page }) => {
   page.once('dialog', (dialog) => {
     expect(dialog.message()).toContain('삭제');
