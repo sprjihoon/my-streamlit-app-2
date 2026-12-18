@@ -1000,6 +1000,55 @@ td {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+.repair-log-sheet { overflow-x: auto; }
+.repair-log-sheet table {
+  width: 100%;
+  min-width: 1400px;
+  table-layout: fixed;
+}
+.repair-log-sheet th,
+.repair-log-sheet td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.repair-log-sheet .col-date,
+.repair-log-sheet .col-qty,
+.repair-log-sheet .col-cost,
+.repair-log-sheet .col-author,
+.repair-log-sheet .col-editor,
+.repair-log-sheet .col-edited {
+  overflow: visible;
+  text-overflow: clip;
+}
+.repair-log-sheet .col-date { width: 7.5%; }
+.repair-log-sheet .col-vendor { width: 6%; }
+.repair-log-sheet .col-name { width: 10%; }
+.repair-log-sheet .col-supplier { width: 7%; }
+.repair-log-sheet .col-option { width: 6%; }
+.repair-log-sheet .col-barcode { width: 6%; }
+.repair-log-sheet .col-defect { width: 5%; }
+.repair-log-sheet .col-work { width: 4.5%; }
+.repair-log-sheet .col-qty { width: 3.5%; }
+.repair-log-sheet .col-cost { width: 7%; }
+.repair-log-sheet .col-author { width: 6.5%; }
+.repair-log-sheet .col-editor { width: 6.5%; }
+.repair-log-sheet .col-edited { width: 11%; }
+.repair-log-sheet .col-photos { width: 4.5%; overflow: visible; white-space: normal; }
+.repair-log-sheet .col-actions { width: 11%; overflow: visible; text-overflow: clip; }
+.repair-log-sheet .row-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+.repair-log-sheet .row-actions button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 0.25rem 0.45rem;
+  font-size: 0.75rem;
+}
 .cell-truncate {
   max-width: 18rem;
   overflow: hidden;

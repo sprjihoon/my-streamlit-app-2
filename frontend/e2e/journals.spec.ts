@@ -268,6 +268,80 @@ test('defect log move asks for a work name before sending the row', async ({ pag
   await expect(page.getByText('작업일지로 옮겼습니다.')).toBeVisible();
 });
 
+test('repair log keeps short columns on one line and clips long product names', async ({ page }) => {
+  const longName = '립패딩 롱코트 오버핏 후드 탈부착 겨울 상품명';
+  const row = {
+    id: 40,
+    날짜: '2026-12-11',
+    업체명: '베으',
+    제품명: longName,
+    상품명: longName,
+    공급처상품명: '공급처에서 온 아주 긴 상품 이름입니다',
+    옵션: '블랙 / 프리사이즈 / 후드포함',
+    바코드: 'BC1-LONG-CODE',
+    불량명: '올풀림',
+    작업: '박음질수선',
+    수량: 2,
+    비용: 1500,
+    비고: '메모',
+    작성자: '윤혜준',
+    저장시간: '2026-12-11T03:54:32',
+    출처: 'bot',
+    수정자: '김수정',
+    수정시간: '2026-12-18T17:09:00',
+    barcode_image: null,
+    before_image: null,
+    after_image: null,
+    extra_images: [],
+  };
+  await page.route('http://localhost:8000/repair-log**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/repair-log') return route.fallback();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        logs: [row],
+        total: 1,
+        filters: { vendors: ['베으'], work_types: ['박음질수선'], defects: ['올풀림'], authors: ['윤혜준'] },
+      }),
+    });
+  });
+
+  await page.goto('/repair-log');
+  const nameCell = page.locator('td.col-name');
+  await expect(nameCell).toBeVisible();
+  const clipped = await nameCell.evaluate((el) => ({
+    overflow: getComputedStyle(el).textOverflow,
+    whiteSpace: getComputedStyle(el).whiteSpace,
+    truncated: el.scrollWidth > el.clientWidth + 1,
+    text: el.textContent,
+  }));
+  expect(clipped.overflow).toBe('ellipsis');
+  expect(clipped.whiteSpace).toBe('nowrap');
+  expect(clipped.truncated).toBe(true);
+  expect(clipped.text).toContain(longName);
+
+  for (const selector of ['td.col-cost', 'td.col-author', 'td.col-editor', 'td.col-edited']) {
+    const cell = page.locator(selector);
+    const info = await cell.evaluate((el) => ({
+      whiteSpace: getComputedStyle(el).whiteSpace,
+      truncated: el.scrollWidth > el.clientWidth + 1,
+      text: (el.textContent || '').trim(),
+    }));
+    expect(info.whiteSpace).toBe('nowrap');
+    expect(info.truncated).toBe(false);
+    expect(info.text.length).toBeGreaterThan(0);
+  }
+
+  const buttons = page.locator('td.col-actions button');
+  await expect(buttons).toHaveCount(3);
+  const boxes = await Promise.all([0, 1, 2].map(async (i) => buttons.nth(i).boundingBox()));
+  expect(boxes.every((box) => box != null)).toBe(true);
+  const tops = boxes.map((box) => box!.y);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(2);
+});
+
 test('defect log calls stored items 보관', async ({ page }) => {
   await page.goto('/defect-log');
   await expect(page.getByText('보관만 보기')).toBeVisible();

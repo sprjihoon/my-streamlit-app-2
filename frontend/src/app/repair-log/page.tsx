@@ -305,32 +305,65 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
             <p style={{ color: '#666' }}>수선일지가 없습니다.</p>
           ) : (
             <>
-            <div style={{ overflowX: 'auto' }}>
+            <div className="repair-log-sheet">
               <table>
+                <colgroup>
+                  <col className="col-date" />
+                  <col className="col-vendor" />
+                  <col className="col-name" />
+                  <col className="col-supplier" />
+                  <col className="col-option" />
+                  <col className="col-barcode" />
+                  <col className="col-defect" />
+                  <col className="col-work" />
+                  <col className="col-qty" />
+                  <col className="col-cost" />
+                  <col className="col-author" />
+                  <col className="col-editor" />
+                  <col className="col-edited" />
+                  <col className="col-photos" />
+                  <col className="col-actions" />
+                </colgroup>
                 <thead>
                   <tr>
-                    {['날짜', '업체명', '상품명', '공급처상품명', '옵션', '바코드', '불량명', '작업', '수량', '비용', '작성자', '수정자', '수정시간', '사진', ''].map((h) => (
-                      <th key={h} className="cell-num">{h}</th>
-                    ))}
+                    <th className="col-date">날짜</th>
+                    <th className="col-vendor">업체명</th>
+                    <th className="col-name">상품명</th>
+                    <th className="col-supplier">공급처상품명</th>
+                    <th className="col-option">옵션</th>
+                    <th className="col-barcode">바코드</th>
+                    <th className="col-defect">불량명</th>
+                    <th className="col-work">작업</th>
+                    <th className="col-qty cell-num">수량</th>
+                    <th className="col-cost cell-num">비용</th>
+                    <th className="col-author">작성자</th>
+                    <th className="col-editor">수정자</th>
+                    <th className="col-edited">수정시간</th>
+                    <th className="col-photos">사진</th>
+                    <th className="col-actions">작업</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {logs.map((log) => (
+                  {logs.map((log) => {
+                    const product = log.상품명 || log.제품명 || '-';
+                    const supplier = log.공급처상품명 || '-';
+                    const option = log.옵션 || '-';
+                    return (
                     <tr key={log.id}>
-                      <td>{log.날짜 || '-'}</td>
-                      <td>{log.업체명 || '-'}</td>
-                      <td>{log.상품명 || log.제품명 || '-'}</td>
-                      <td>{log.공급처상품명 || '-'}</td>
-                      <td>{log.옵션 || '-'}</td>
-                      <td style={{ padding: '0.5rem', fontFamily: 'monospace', fontSize: '0.8rem' }}>{log.바코드 || '-'}</td>
-                      <td>{log.불량명 || '-'}</td>
-                      <td>{log.작업 || '-'}</td>
-                      <td className="cell-num">{log.수량?.toLocaleString() ?? '-'}</td>
-                      <td className="cell-num">{formatPrice(log.비용)}</td>
-                      <td>{log.작성자 || '-'}</td>
-                      <td>{log.수정자 || '-'}</td>
-                      <td>{formatDateTime(log.수정시간)}</td>
-                      <td>
+                      <td className="col-date">{log.날짜 || '-'}</td>
+                      <td className="col-vendor" title={log.업체명 || undefined}>{log.업체명 || '-'}</td>
+                      <td className="col-name" title={product !== '-' ? product : undefined}>{product}</td>
+                      <td className="col-supplier" title={supplier !== '-' ? supplier : undefined}>{supplier}</td>
+                      <td className="col-option" title={option !== '-' ? option : undefined}>{option}</td>
+                      <td className="col-barcode" title={log.바코드 || undefined} style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>{log.바코드 || '-'}</td>
+                      <td className="col-defect" title={log.불량명 || undefined}>{log.불량명 || '-'}</td>
+                      <td className="col-work" title={log.작업 || undefined}>{log.작업 || '-'}</td>
+                      <td className="col-qty cell-num">{log.수량?.toLocaleString() ?? '-'}</td>
+                      <td className="col-cost cell-num">{formatPrice(log.비용)}</td>
+                      <td className="col-author">{log.작성자 || '-'}</td>
+                      <td className="col-editor">{log.수정자 || '-'}</td>
+                      <td className="col-edited">{formatDateTime(log.수정시간)}</td>
+                      <td className="col-photos">
                         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                           {[
                             ['사진1', log.before_image],
@@ -341,13 +374,16 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                           ))}
                         </div>
                       </td>
-                      <td>
-                        <button onClick={() => setEditing(log)} style={{ ...btn('#3b82f6'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>수정</button>
-                        <button onClick={() => setMoving(log)} style={{ ...btn('#7c3aed'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>이동</button>
-                        <button onClick={() => setDeletingId(log.id)} style={{ ...btn('#ef4444'), padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}>삭제</button>
+                      <td className="col-actions">
+                        <div className="row-actions">
+                          <button onClick={() => setEditing(log)} style={{ ...btn('#3b82f6'), padding: '0.25rem 0.45rem', fontSize: '0.75rem' }}>수정</button>
+                          <button onClick={() => setMoving(log)} style={{ ...btn('#7c3aed'), padding: '0.25rem 0.45rem', fontSize: '0.75rem' }}>이동</button>
+                          <button onClick={() => setDeletingId(log.id)} style={{ ...btn('#ef4444'), padding: '0.25rem 0.45rem', fontSize: '0.75rem' }}>삭제</button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
