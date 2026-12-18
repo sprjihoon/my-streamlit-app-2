@@ -118,6 +118,23 @@ function BarcodeItem({ b }: { b: RepairBarcode }) {
   );
 }
 
+function receivedDefaults(item: InboundItem) {
+  const janggi = item.janggi_qty || 0;
+  const untouched = !item.actual_qty_confirmed
+    && (item.actual_qty || 0) === 0
+    && (item.normal_qty || 0) === 0
+    && (item.defect_qty || 0) === 0
+    && janggi > 0;
+  if (untouched) return { actual: janggi, normal: janggi, defect: 0 };
+  return {
+    actual: item.actual_qty,
+    normal: (item.normal_qty || 0) === 0 && (item.defect_qty || 0) === 0 && item.actual_qty > 0
+      ? item.actual_qty
+      : (item.normal_qty || 0),
+    defect: item.defect_qty || 0,
+  };
+}
+
 // ══════════════════════════════════════
 // 품목 카드
 // ══════════════════════════════════════
@@ -131,22 +148,16 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
   onUpdated: () => void;
   onDelete?: () => void;
 }) {
-  const [actualQty,  setActualQty]  = useState(item.actual_qty);
-  const [normalQty,  setNormalQty]  = useState(
-    (item.normal_qty || 0) === 0 && (item.defect_qty || 0) === 0 && item.actual_qty > 0
-      ? item.actual_qty
-      : (item.normal_qty || 0)
-  );
-  const [defectQty,  setDefectQty]  = useState(item.defect_qty || 0);
+  const initialQty = receivedDefaults(item);
+  const [actualQty,  setActualQty]  = useState(initialQty.actual);
+  const [normalQty,  setNormalQty]  = useState(initialQty.normal);
+  const [defectQty,  setDefectQty]  = useState(initialQty.defect);
   const missingQty = Math.max(0, (item.janggi_qty || 0) - (Number.isFinite(actualQty) ? actualQty : 0));
   useEffect(() => {
-    setActualQty(item.actual_qty);
-    setDefectQty(item.defect_qty || 0);
-    setNormalQty(
-      (item.normal_qty || 0) === 0 && (item.defect_qty || 0) === 0 && item.actual_qty > 0
-        ? item.actual_qty
-        : (item.normal_qty || 0)
-    );
+    const next = receivedDefaults(item);
+    setActualQty(next.actual);
+    setNormalQty(next.normal);
+    setDefectQty(next.defect);
   }, [item]);
   const [saving,     setSaving]     = useState(false);
   const [saved,      setSaved]      = useState(false);
@@ -855,7 +866,9 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
         {showPhoto && (
           <div className="tw-bg-[#f9fafb] tw-border tw-border-solid tw-border-tillion-border tw-rounded-[12px] tw-mt-[4px] tw-p-[12px]">
             <div className="tw-flex tw-flex-wrap tw-gap-[8px]">
-              {photos.map(photo => (
+              {photos.map(photo => {
+                const inboxPhoto = inboxPhotos.find(ip => ip.stored_filename && ip.stored_filename === photo.filename);
+                return (
                 <div key={photo.id} className="tw-relative">
                   <img
                     src={`${API_BASE}${photo.url}`}
@@ -863,14 +876,22 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
                     className="tw-border tw-border-solid tw-border-tillion-border tw-rounded-[10px] tw-cursor-pointer tw-h-[80px] tw-object-cover tw-w-[80px]"
                     onClick={() => window.open(`${API_BASE}${photo.url}`, '_blank')}
                   />
-                  {isAdmin && (
+                  {inboxPhoto ? (
+                    <button
+                      onClick={() => handleUnlinkInboxPhoto(inboxPhoto.id)}
+                      disabled={!!inboxLinking}
+                      className="ops-photo-x"
+                      title="연결 해제"
+                    >×</button>
+                  ) : isAdmin && (
                     <button
                       onClick={() => handlePhotoDelete(photo.id)}
                       className="ops-photo-x"
                     >×</button>
                   )}
                 </div>
-              ))}
+                );
+              })}
               <label style={{
                 width: 80, height: 80, borderRadius: 10,
                 border: `2px dashed ${C.border}`, background: '#fff',
@@ -888,8 +909,8 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
           </div>
         )}
 
-        {/* ── Inbox 사진 선택 연결 (배치 inbox 사진 전체 표시) ── */}
-        {inboxPhotos.length > 0 && (
+        {/* ── 아직 연결되지 않은 inbox 사진만 선택지로 보여 준다 ── */}
+        {inboxPhotos.some(photo => !photo.matched) && (
           <div className="tw-mt-[8px]">
             <button
               onClick={() => setShowInboxPicker(v => !v)}
@@ -900,32 +921,27 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
                 cursor: 'pointer', textAlign: 'left',
               }}
             >
-              📦 봇 inbox 사진 ({inboxPhotos.length}장 전체 · 이 품목 연결 {photos.filter(p => inboxPhotos.some(ip => ip.stored_filename && p.filename === ip.stored_filename)).length}장)
+              📦 연결할 사진 ({inboxPhotos.filter(photo => !photo.matched).length}장)
               {showInboxPicker ? ' ▲' : ' ▼'}
             </button>
             {showInboxPicker && (
               <div className="tw-bg-[#f0f9ff] tw-border tw-border-solid tw-border-[#bae6fd] tw-rounded-[10px] tw-mt-[4px] tw-p-[10px]">
                 <div className="tw-text-[#64748b] tw-text-[11px] tw-mb-[8px]">
-                  ✅ 이 품목에 연결됨 · 🔗 다른 품목에 연결됨 · 미연결은 클릭하여 연결
+                  아직 연결되지 않은 사진만 보입니다. 누르면 이 품목에 연결됩니다.
                 </div>
                 <div className="tw-grid tw-gap-[6px] tw-grid-cols-3">
-                  {inboxPhotos.map(photo => {
-                    // 이 품목에 연결됐는지 (item.photos 와 stored_filename 비교)
-                    const linkedToThis = photos.some(p => photo.stored_filename && p.filename === photo.stored_filename);
-                    // 다른 품목에 연결됐는지 (matched=true 이지만 이 품목에는 없는 경우)
-                    const linkedToOther = photo.matched && !linkedToThis;
-                    return (
+                  {inboxPhotos.filter(photo => !photo.matched).map(photo => (
                       <div
                         key={photo.id}
                         style={{
                           position: 'relative', borderRadius: 8, overflow: 'hidden',
-                          border: linkedToThis ? '2px solid #22c55e' : linkedToOther ? '2px solid #f59e0b' : '2px solid #bae6fd',
-                          cursor: (linkedToThis || linkedToOther) ? 'not-allowed' : inboxLinking ? 'wait' : 'pointer',
-                          opacity: inboxLinking === photo.id ? 0.6 : linkedToOther ? 0.45 : 1,
+                          border: '2px solid #bae6fd',
+                          cursor: inboxLinking ? 'wait' : 'pointer',
+                          opacity: inboxLinking === photo.id ? 0.6 : 1,
                           transition: 'opacity 0.15s',
                         }}
                       >
-                        <div onClick={() => !inboxLinking && !linkedToThis && !linkedToOther && handleLinkInboxPhoto(photo.id)}>
+                        <div onClick={() => !inboxLinking && handleLinkInboxPhoto(photo.id)}>
                           {photo.url ? (
                             <img
                               src={`${API_BASE}${photo.url}`}
@@ -935,22 +951,12 @@ function ItemCard({ item, token, workerName, isAdmin, batchVendor, inboxPhotos, 
                           ) : (
                             <div className="tw-items-center tw-aspect-square tw-bg-[#e0f2fe] tw-flex tw-text-[28px] tw-justify-center tw-w-full">📷</div>
                           )}
-                          <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: linkedToThis ? 'rgba(34,197,94,0.8)' : linkedToOther ? 'rgba(245,158,11,0.8)' : 'rgba(0,0,0,0.5)', padding: '2px 4px', fontSize: 9, color: '#fff', textAlign: 'center' }}>
-                            {inboxLinking === photo.id ? '연결 중…' : linkedToThis ? '✅ 연결됨' : linkedToOther ? '🔗 다른품목' : '선택'}
+                          <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: 'rgba(0,0,0,0.5)', padding: '2px 4px', fontSize: 9, color: '#fff', textAlign: 'center' }}>
+                            {inboxLinking === photo.id ? '연결 중…' : '선택'}
                           </div>
                         </div>
-                        {/* 연결 해제 버튼 (이 품목에 연결됐을 때만) */}
-                        {linkedToThis && (
-                          <button
-                            onClick={() => handleUnlinkInboxPhoto(photo.id)}
-                            disabled={!!inboxLinking}
-                            className="tw-items-center tw-bg-tillion-danger tw-border-0 tw-rounded-full tw-text-white tw-cursor-pointer tw-flex tw-text-[11px] tw-h-[18px] tw-justify-center tw-leading-[1] tw-absolute tw-right-[2px] tw-top-[2px] tw-w-[18px]"
-                            title="연결 해제"
-                          >×</button>
-                        )}
                       </div>
-                    );
-                  })}
+                  ))}
                 </div>
               </div>
             )}

@@ -126,7 +126,8 @@ test('work screen records actual, normal, and defect on one line', async ({ page
   await page.goto('/inbound/batch-1');
   await expect(page.getByText('티셔츠')).toBeVisible();
   await expect(page.getByRole('button', { name: '검품·양품화 완료' })).toHaveCount(0);
-  await expect(page.getByText('실입고 0 = 정상 0 + 불량 0')).toBeVisible();
+  await expect(page.getByText('실입고 2 = 정상 2 + 불량 0')).toBeVisible();
+  await expect(page.locator('div').filter({ hasText: /^미입고$/ }).last().locator('xpath=following-sibling::div[1]')).toHaveText('0');
 
   const inputs = page.locator('input[inputmode="numeric"]');
   await inputs.nth(0).fill('2');
@@ -173,8 +174,11 @@ test('bot inbox photos sit below the item and the finish button', async ({ page 
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        photos: [{ id: 'photo-1', sha256: 'abc', filename: 'shirt.jpg', stored_filename: 'shirt.jpg', url: '/inbound/photos/shirt.jpg', item_id: null, matched: false, created_at: '2026-12-10T01:00:00' }],
-        total: 1,
+        photos: [
+          { id: 'photo-1', sha256: 'abc', filename: 'shirt.jpg', stored_filename: 'shirt.jpg', url: '/inbound/photos/shirt.jpg', item_id: null, matched: false, created_at: '2026-12-10T01:00:00' },
+          { id: 'photo-2', sha256: 'def', filename: 'pants.jpg', stored_filename: 'pants.jpg', url: '/inbound/photos/pants.jpg', item_id: 'item-9', matched: true, created_at: '2026-12-10T01:00:00' },
+        ],
+        total: 2,
         unmatched: 1,
       }),
     });
@@ -197,6 +201,11 @@ test('bot inbox photos sit below the item and the finish button', async ({ page 
   expect(order.item).toBeGreaterThanOrEqual(0);
   expect(order.finish).toBeGreaterThan(order.item);
   expect(order.inbox).toBeGreaterThan(order.finish);
+  await expect(page.getByRole('button', { name: /연결할 사진 \(1장\)/ })).toBeVisible();
+  await expect(page.getByText('선택', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('다른품목')).toHaveCount(0);
+  await expect(page.locator('.ops-photo-cap', { hasText: '미매칭' })).toBeVisible();
+  await expect(page.locator('.ops-photo-cap', { hasText: '매칭완료' })).toBeVisible();
 });
 
 test('staff cannot see inbound delete and the next page asks for the following fifty', async ({ page }) => {
