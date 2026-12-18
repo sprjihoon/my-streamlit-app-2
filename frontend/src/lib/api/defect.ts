@@ -130,6 +130,25 @@ export async function updateDefectResult(id: number, 처리결과: string | null
   );
 }
 
+export async function moveDefectLogToWork(id: number, data: { 작업명: string; 단가?: number }) {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+  const q = token ? `?token=${encodeURIComponent(token)}` : '';
+  return fetchApi<{
+    success: boolean;
+    work_log_id: number;
+    message: string;
+    날짜: string | null;
+    업체명: string;
+    분류: string;
+    수량: number;
+    단가: number;
+    합계: number;
+  }>(`/defect-log/${id}/move-to-work${q}`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
 export async function deleteDefectLog(id: number) {
   return fetchApi<{ success: boolean; message: string }>(`/defect-log/${id}`, {
     method: 'DELETE',

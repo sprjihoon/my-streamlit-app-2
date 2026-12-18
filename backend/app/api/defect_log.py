@@ -75,6 +75,11 @@ class DefectResultUpdate(BaseModel):
     처리결과: Optional[str] = None
 
 
+class MoveDefectToWork(BaseModel):
+    작업명: str
+    단가: Optional[int] = None
+
+
 # ─────────────────────────────────────
 # DB
 # ─────────────────────────────────────
@@ -155,7 +160,9 @@ def _build_where(
     if author:
         where += " AND 작성자 LIKE ?"
         params.append(f"%{author}%")
-    if result:
+    if result in ("보관", "미처리"):
+        where += " AND (처리결과 IS NULL OR TRIM(처리결과) = '' OR 처리결과 = '미처리')"
+    elif result:
         where += " AND 처리결과 = ?"
         params.append(result)
     if unresolved_only:
@@ -340,9 +347,14 @@ async def get_stats(
             f"SELECT COUNT(*) FROM defect_log {where} AND 날짜 = date('now', 'localtime')", params
         ).fetchone()[0]
         by_result = [
-            {"처리결과": r[0] or "미처리", "count": r[1]}
+            {"처리결과": r[0], "count": r[1]}
             for r in con.execute(
-                f"SELECT COALESCE(처리결과, '미처리'), COUNT(*) FROM defect_log {where} GROUP BY 처리결과",
+                f"""SELECT CASE
+                        WHEN 처리결과 IS NULL OR TRIM(처리결과) = '' OR 처리결과 = '미처리' THEN '보관'
+                        ELSE 처리결과
+                    END, COUNT(*)
+                    FROM defect_log {where}
+                    GROUP BY 1""",
                 params,
             ).fetchall()
         ]
@@ -531,6 +543,106 @@ async def update_result(log_id: int, data: DefectResultUpdate, token: Optional[s
 # ─────────────────────────────────────
 # Delete
 # ─────────────────────────────────────
+
+@router.post("/{log_id}/move-to-work")
+async def move_defect_log_to_work(
+    log_id: int,
+    body: MoveDefectToWork,
+    token: Optional[str] = Query(None),
+):
+    """불량일지에는 작업이 없으므로 작업명을 받아 작업일지로 옮긴다."""
+    from backend.app.api.work_log import ensure_work_log_columns
+    from backend.app.services.repair_catalog import lookup_repair_price, resolve_work_type
+
+    ensure_defect_tables()
+    ensure_work_log_columns()
+    editor = _editor_name(token)
+    work_name = (body.작업명 or "").strip()
+    if not work_name:
+        raise HTTPException(status_code=400, detail="작업명을 입력하세요.")
+    resolved = resolve_work_type(work_name)
+    if resolved:
+        work_name = resolved["작업명"]
+
+    unit = body.단가
+    with get_connection() as con:
+        cols = [c[1] for c in con.execute("PRAGMA table_info(defect_log)").fetchall()]
+        existing = con.execute("SELECT * FROM defect_log WHERE id = ?", (log_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="불량일지를 찾을 수 없습니다.")
+        source = dict(zip(cols, existing))
+        vendor = (source.get("업체명") or "").strip()
+        if not vendor:
+            raise HTTPException(status_code=400, detail="업체명이 없는 일지는 옮길 수 없습니다.")
+        if unit is None:
+            price = lookup_repair_price(vendor, work_name, source.get("제품명"))
+            if not price.get("found") or price.get("비용") is None:
+                raise HTTPException(status_code=400, detail=price.get("message") or "단가를 입력하세요.")
+            unit = int(price["비용"])
+            if price.get("작업명"):
+                work_name = price["작업명"]
+        unit = int(unit)
+        qty = int(source.get("수량") or 1)
+        saved_at = source.get("저장시간") or datetime.now().isoformat()
+        cur = con.execute(
+            """INSERT INTO work_log
+               (날짜, 업체명, 분류, 단가, 수량, 합계, 비고1, 작성자, 저장시간, 출처)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                source.get("날짜"),
+                vendor,
+                work_name,
+                unit,
+                qty,
+                unit * qty,
+                source.get("비고"),
+                source.get("작성자"),
+                saved_at,
+                source.get("출처") or "manual",
+            ),
+        )
+        work_id = int(cur.lastrowid)
+        con.execute(
+            """INSERT INTO work_log_history
+               (log_id, action, 날짜, 업체명, 분류, 단가, 수량, 합계, 작성자, 변경자, 변경시간, 변경사유)
+               VALUES (?, 'create', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                work_id,
+                source.get("날짜"),
+                vendor,
+                work_name,
+                unit,
+                qty,
+                unit * qty,
+                source.get("작성자"),
+                editor,
+                datetime.now().isoformat(),
+                f"불량일지 {log_id}에서 이동",
+            ),
+        )
+        con.execute("DELETE FROM defect_log WHERE id = ?", (log_id,))
+        con.commit()
+
+    add_log(
+        action_type="불량일지_작업이동",
+        target_type="work_log",
+        target_id=str(work_id),
+        target_name=f"{vendor} {work_name}",
+        user_nickname=editor,
+        details=f"불량일지 {log_id} → 작업일지 {work_id}",
+    )
+    return {
+        "success": True,
+        "work_log_id": work_id,
+        "message": "작업일지로 옮겼습니다.",
+        "날짜": source.get("날짜"),
+        "업체명": vendor,
+        "분류": work_name,
+        "수량": qty,
+        "단가": unit,
+        "합계": unit * qty,
+    }
+
 
 @router.delete("/{log_id}")
 async def delete_log(log_id: int):

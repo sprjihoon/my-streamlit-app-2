@@ -566,7 +566,7 @@ async def move_work_log_to_repair(
             if not matched:
                 raise HTTPException(status_code=400, detail="제품바코드에서 찾을 수 없습니다.")
 
-        vendor = (matched.get("업체명") or source.get("업체명") or "").strip()
+        vendor = (source.get("업체명") or matched.get("업체명") or "").strip()
         product = (matched.get("제품명") or matched.get("상품명") or "").strip()
         if not vendor or not product:
             raise HTTPException(status_code=400, detail="제품바코드에 업체명과 제품명이 없습니다.")

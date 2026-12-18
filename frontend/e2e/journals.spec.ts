@@ -114,6 +114,167 @@ test('work log move searches the barcode catalog and sends the chosen product', 
   await expect(page.getByText('수선작업일지로 옮겼습니다.')).toBeVisible();
 });
 
+test('repair log move sends the row to the work log', async ({ page }) => {
+  const row = {
+    id: 40,
+    날짜: '2026-12-11',
+    업체명: '베으',
+    제품명: '립패딩',
+    상품명: '립 패딩',
+    공급처상품명: null,
+    옵션: '블랙',
+    바코드: 'BC1',
+    불량명: '올풀림',
+    작업: '박음질수선',
+    수량: 2,
+    비용: 700,
+    비고: '메모',
+    작성자: '윤혜준',
+    저장시간: '2026-12-11T03:54:32',
+    출처: 'bot',
+    수정자: null,
+    수정시간: null,
+    barcode_image: null,
+    before_image: null,
+    after_image: null,
+    extra_images: [],
+  };
+  await page.route('http://localhost:8000/repair-log**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/repair-log' && url.pathname !== '/repair-log/40/move-to-work') {
+      return route.fallback();
+    }
+    if (route.request().method() === 'POST' && url.pathname === '/repair-log/40/move-to-work') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          work_log_id: 12,
+          message: '작업일지로 옮겼습니다.',
+          날짜: '2026-12-11',
+          업체명: '베으',
+          분류: '박음질수선',
+          수량: 2,
+          단가: 700,
+          합계: 1400,
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        logs: [row],
+        total: 1,
+        filters: { vendors: ['베으'], work_types: ['박음질수선'], defects: ['올풀림'], authors: ['윤혜준'] },
+      }),
+    });
+  });
+
+  await page.goto('/repair-log');
+  await page.getByRole('button', { name: '이동', exact: true }).click();
+  await expect(page.getByText('사진 파일은 서버에 남습니다.')).toBeVisible();
+  const moved = page.waitForRequest((request) => (
+    request.method() === 'POST' && request.url().includes('/repair-log/40/move-to-work')
+  ));
+  await page.getByRole('button', { name: '작업일지로 이동' }).click();
+  await moved;
+  await expect(page.getByText('작업일지로 옮겼습니다.')).toBeVisible();
+});
+
+test('defect log move asks for a work name before sending the row', async ({ page }) => {
+  const row = {
+    id: 7,
+    날짜: '2026-12-11',
+    업체명: '베으',
+    제품명: '립패딩',
+    상품명: '립 패딩',
+    공급처상품명: null,
+    옵션: '블랙',
+    바코드: 'BC1',
+    불량명: '올풀림',
+    수량: 2,
+    비고: '메모',
+    작성자: '윤혜준',
+    저장시간: '2026-12-11T03:54:32',
+    출처: 'bot',
+    before_image: null,
+    after_image: null,
+    extra_images: [],
+    처리결과: null,
+    수정자: null,
+    수정시간: null,
+  };
+  await page.route('http://localhost:8000/defect-log**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/defect-log' && url.pathname !== '/defect-log/7/move-to-work') {
+      return route.fallback();
+    }
+    if (route.request().method() === 'POST' && url.pathname === '/defect-log/7/move-to-work') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          work_log_id: 12,
+          message: '작업일지로 옮겼습니다.',
+          날짜: '2026-12-11',
+          업체명: '베으',
+          분류: '스팀작업',
+          수량: 2,
+          단가: 700,
+          합계: 1400,
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        logs: [row],
+        total: 1,
+        filters: { vendors: ['베으'], defects: ['올풀림'], authors: ['윤혜준'] },
+      }),
+    });
+  });
+  await page.route('http://localhost:8000/repair-log/catalog/price**', async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        found: true,
+        source: 'default',
+        작업명: '스팀작업',
+        비용: 700,
+        기본비용: 700,
+        message: '스팀작업 기본 비용은 700원입니다.',
+      }),
+    });
+  });
+
+  await page.goto('/defect-log');
+  await page.getByRole('button', { name: '이동', exact: true }).click();
+  await expect(page.getByText('불량일지에는 작업명이 없습니다.')).toBeVisible();
+  await expect(page.getByRole('button', { name: '작업일지로 이동' })).toBeDisabled();
+  await page.getByPlaceholder('작업명').fill('스팀작업');
+  await expect(page.getByPlaceholder('단가')).toHaveValue('700');
+  const moved = page.waitForRequest((request) => (
+    request.method() === 'POST' && request.url().includes('/defect-log/7/move-to-work')
+  ));
+  await page.getByRole('button', { name: '작업일지로 이동' }).click();
+  const request = await moved;
+  expect(request.postDataJSON()).toMatchObject({ 작업명: '스팀작업', 단가: 700 });
+  await expect(page.getByText('작업일지로 옮겼습니다.')).toBeVisible();
+});
+
+test('defect log calls stored items 보관', async ({ page }) => {
+  await page.goto('/defect-log');
+  await expect(page.getByText('보관만 보기')).toBeVisible();
+  await expect(page.getByRole('option', { name: '보관', exact: true }).first()).toBeAttached();
+  await expect(page.getByRole('option', { name: '미처리' })).toHaveCount(0);
+});
+
 test('journal delete confirmation can be dismissed', async ({ page }) => {
   page.once('dialog', (dialog) => {
     expect(dialog.message()).toContain('삭제');

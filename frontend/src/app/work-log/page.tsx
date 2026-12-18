@@ -969,7 +969,7 @@ export default function WorkLogPage() {
               {movingLog.날짜} · {movingLog.업체명} · {movingLog.분류} · {movingLog.수량}개 · {formatPrice(movingLog.단가)}
             </p>
             <p style={{ marginBottom: '0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>
-              바코드나 제품명을 입력하면 제품바코드에서 찾아 업체, 상품명, 옵션을 붙입니다. 작업일지의 날짜, 작업, 수량, 단가는 그대로 옮겨지고 이 줄은 작업일지에서 빠집니다.
+              바코드나 제품명을 입력하면 상품명, 옵션, 바코드를 붙입니다. 날짜, 업체, 작업, 수량, 단가, 비고, 작성자는 그대로 수선일지로 가고 이 줄은 작업일지에서 빠집니다.
             </p>
             <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.25rem' }}>
               바코드 또는 제품명
@@ -1016,8 +1016,8 @@ export default function WorkLogPage() {
             )}
             {moveChoice && (
               <p style={{ fontSize: '0.85rem', marginBottom: '0.75rem' }}>
-                수선일지에는 {moveChoice.업체명} / {moveChoice.상품명 || moveChoice.제품명}
-                {moveChoice.옵션 ? ` / ${moveChoice.옵션}` : ''} / {movingLog.분류} {movingLog.수량}개로 저장됩니다.
+                수선일지에는 {movingLog.업체명} / {moveChoice.상품명 || moveChoice.제품명}
+                {moveChoice.옵션 ? ` / ${moveChoice.옵션}` : ''} / {movingLog.분류} {movingLog.수량}개 · {formatPrice(movingLog.단가)}로 저장됩니다.
               </p>
             )}
             <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.25rem' }}>

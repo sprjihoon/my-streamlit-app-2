@@ -18,7 +18,11 @@ import {
   defectImageUrl,
   lookupRepairBarcode,
   autoFillDefectFromBarcode,
+  moveDefectLogToWork,
+  getRepairCatalog,
+  getRepairCatalogPrice,
   DefectLog,
+  RepairWorkType,
   DefectLogFilters,
   DefectLogStats,
 } from '@/lib/api';
@@ -55,7 +59,7 @@ function formatDateTime(dateStr: string | null) {
 }
 
 function resultBadge(result: string | null) {
-  if (!result) return <span style={{ color: '#9ca3af', fontSize: '0.8rem' }}>미처리</span>;
+  if (!result) return <span style={{ color: '#9ca3af', fontSize: '0.8rem' }}>보관</span>;
   const colors: Record<string, string> = {
     '업체반송': '#dc2626',
     '반품': '#d97706',
@@ -119,12 +123,40 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<DefectLog | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [moving, setMoving] = useState<DefectLog | null>(null);
+  const [moveWorkName, setMoveWorkName] = useState('');
+  const [movePrice, setMovePrice] = useState('');
+  const [moveWorks, setMoveWorks] = useState<RepairWorkType[]>([]);
+  const [moveSaving, setMoveSaving] = useState(false);
   const [updatingResult, setUpdatingResult] = useState<number | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
   const [fillResult, setFillResult] = useState<{ updated: number; skipped: number } | null>(null);
   const [excelExporting, setExcelExporting] = useState(false);
 
   const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
+
+  useEffect(() => {
+    if (!moving) return;
+    let cancelled = false;
+    getRepairCatalog()
+      .then((catalog) => { if (!cancelled) setMoveWorks(catalog.work_types || []); })
+      .catch(() => { if (!cancelled) setMoveWorks([]); });
+    return () => { cancelled = true; };
+  }, [moving]);
+
+  useEffect(() => {
+    if (!moving) return;
+    const name = moveWorkName.trim();
+    if (!name) return;
+    const timer = window.setTimeout(() => {
+      getRepairCatalogPrice(name, moving.업체명 || undefined, moving.제품명 || undefined)
+        .then((price) => {
+          if (price.비용 != null) setMovePrice(String(price.비용));
+        })
+        .catch(() => undefined);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [moving, moveWorkName]);
 
   async function load() {
     setLoading(true);
@@ -199,7 +231,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
           items={[
             { label: '조회 건수', value: stats.total.toLocaleString() },
             { label: '오늘 건수', value: stats.today.toLocaleString() },
-            { label: '미처리', value: <span className="tw-text-tillion-danger">{stats.unresolved.toLocaleString()}</span> },
+            { label: '보관', value: <span className="tw-text-tillion-danger">{stats.unresolved.toLocaleString()}</span> },
           ]}
         />
       )}
@@ -226,7 +258,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
         <Field label="처리결과">
           <Select value={resultFilter} onChange={(e) => setResultFilter(e.target.value)}>
             <option value="">전체</option>
-            <option value="미처리">미처리</option>
+            <option value="보관">보관</option>
             {RESULT_OPTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
           </Select>
         </Field>
@@ -279,7 +311,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
               checked={unresolvedOnly}
               onChange={(e) => { setUnresolvedOnly(e.target.checked); setCurrentPage(1); }}
             />
-            미처리만 보기
+            보관만 보기
           </label>
           <div className="tw-ml-auto">
             <label className="ops-label">페이지당</label>
@@ -364,7 +396,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                                 cursor: 'pointer', width: '100%',
                               }}
                             >
-                              <option value="">미처리</option>
+                              <option value="">보관</option>
                               {RESULT_OPTIONS.map((r) => (
                                 <option key={r} value={r}>{r}</option>
                               ))}
@@ -386,6 +418,10 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                         </td>
                         <td>
                           <button onClick={() => setEditing(log)} style={{ ...btn('#3b82f6'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>수정</button>
+                          <button
+                            onClick={() => { setMoving(log); setMoveWorkName(''); setMovePrice(''); }}
+                            style={{ ...btn('#7c3aed'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}
+                          >이동</button>
                           <button onClick={() => setDeletingId(log.id)} style={{ ...btn('#ef4444'), padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}>삭제</button>
                         </td>
                       </tr>
@@ -421,6 +457,66 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
           onSaved={() => { setEditing(null); load(); }}
           onMessage={onMessage}
         />
+      )}
+      {moving && (
+        <Modal title="작업일지로 이동" onClose={() => { if (!moveSaving) setMoving(null); }}>
+          <p style={{ marginBottom: 8 }}>
+            {moving.날짜 || '-'} · {moving.업체명 || '-'} · {moving.제품명 || moving.상품명 || '-'} · {moving.수량 ?? 0}개
+          </p>
+          <p style={{ marginBottom: 12, color: '#374151', fontSize: '0.9rem' }}>
+            불량일지에는 작업명이 없습니다. 작업명을 고르면 날짜, 업체, 수량, 비고, 작성자가 작업일지로 갑니다. 상품명, 바코드, 불량명, 사진은 작업일지에 남지 않고 사진 파일은 서버에 남습니다.
+          </p>
+          <Field label="작업명">
+            <input
+              list="defect-move-works"
+              value={moveWorkName}
+              onChange={(e) => setMoveWorkName(e.target.value)}
+              placeholder="작업명"
+              className="ui-control"
+            />
+            <datalist id="defect-move-works">
+              {moveWorks.map((work) => (
+                <option key={work.작업명} value={work.작업명} />
+              ))}
+            </datalist>
+          </Field>
+          <Field label="단가">
+            <input
+              type="number"
+              min={0}
+              value={movePrice}
+              onChange={(e) => setMovePrice(e.target.value)}
+              placeholder="단가"
+              className="ui-control"
+            />
+          </Field>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button onClick={() => setMoving(null)} className="btn btn-ghost" disabled={moveSaving}>취소</button>
+            <button
+              className="btn"
+              disabled={moveSaving || !moveWorkName.trim() || movePrice.trim() === '' || Number.isNaN(Number(movePrice))}
+              style={btn('#7c3aed')}
+              onClick={async () => {
+                setMoveSaving(true);
+                try {
+                  const res = await moveDefectLogToWork(moving.id, {
+                    작업명: moveWorkName.trim(),
+                    단가: Number(movePrice),
+                  });
+                  onMessage({ type: 'success', text: res.message });
+                  setMoving(null);
+                  load();
+                } catch (e) {
+                  onMessage({ type: 'error', text: e instanceof Error ? e.message : '이동 실패' });
+                } finally {
+                  setMoveSaving(false);
+                }
+              }}
+            >
+              {moveSaving ? '옮기는 중…' : '작업일지로 이동'}
+            </button>
+          </div>
+        </Modal>
       )}
       {deletingId != null && (
         <ConfirmModal
@@ -593,7 +689,7 @@ function DefectFormModal({
         </Field>
         <Field label="처리결과">
           <select value={form.처리결과} onChange={(e) => setForm({ ...form, 처리결과: e.target.value })} className="ui-control">
-            <option value="">미처리</option>
+            <option value="">보관</option>
             {RESULT_OPTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </Field>

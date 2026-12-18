@@ -438,6 +438,91 @@ async def update_log(log_id: int, data: RepairLogUpdate, token: Optional[str] = 
     return {"success": True, "message": "수선일지가 수정되었습니다."}
 
 
+@router.post("/{log_id}/move-to-work")
+async def move_repair_log_to_work(log_id: int, token: Optional[str] = Query(None)):
+    """수선일지의 날짜·업체·작업·수량·단가·비고·작성자를 작업일지로 옮긴다."""
+    from backend.app.api.work_log import ensure_work_log_columns
+
+    ensure_repair_tables()
+    ensure_work_log_columns()
+    editor = _editor_name(token)
+    with get_connection() as con:
+        cols = [c[1] for c in con.execute("PRAGMA table_info(repair_work_log)").fetchall()]
+        existing = con.execute("SELECT * FROM repair_work_log WHERE id = ?", (log_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="수선일지를 찾을 수 없습니다.")
+        source = dict(zip(cols, existing))
+        work_name = (source.get("작업") or "").strip()
+        vendor = (source.get("업체명") or "").strip()
+        if not work_name:
+            raise HTTPException(status_code=400, detail="작업 종류가 없는 일지는 옮길 수 없습니다.")
+        if not vendor:
+            raise HTTPException(status_code=400, detail="업체명이 없는 일지는 옮길 수 없습니다.")
+        if source.get("비용") is None:
+            raise HTTPException(status_code=400, detail="비용이 없는 일지는 옮길 수 없습니다.")
+        qty = int(source.get("수량") or 1)
+        unit = int(source.get("비용") or 0)
+        saved_at = source.get("저장시간") or datetime.now().isoformat()
+        cur = con.execute(
+            """INSERT INTO work_log
+               (날짜, 업체명, 분류, 단가, 수량, 합계, 비고1, 작성자, 저장시간, 출처)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                source.get("날짜"),
+                vendor,
+                work_name,
+                unit,
+                qty,
+                unit * qty,
+                source.get("비고"),
+                source.get("작성자"),
+                saved_at,
+                source.get("출처") or "manual",
+            ),
+        )
+        work_id = int(cur.lastrowid)
+        con.execute(
+            """INSERT INTO work_log_history
+               (log_id, action, 날짜, 업체명, 분류, 단가, 수량, 합계, 작성자, 변경자, 변경시간, 변경사유)
+               VALUES (?, 'create', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                work_id,
+                source.get("날짜"),
+                vendor,
+                work_name,
+                unit,
+                qty,
+                unit * qty,
+                source.get("작성자"),
+                editor,
+                datetime.now().isoformat(),
+                f"수선작업일지 {log_id}에서 이동",
+            ),
+        )
+        con.execute("DELETE FROM repair_work_log WHERE id = ?", (log_id,))
+        con.commit()
+
+    add_log(
+        action_type="수선일지_작업이동",
+        target_type="work_log",
+        target_id=str(work_id),
+        target_name=f"{vendor} {work_name}",
+        user_nickname=editor,
+        details=f"수선일지 {log_id} → 작업일지 {work_id}",
+    )
+    return {
+        "success": True,
+        "work_log_id": work_id,
+        "message": "작업일지로 옮겼습니다.",
+        "날짜": source.get("날짜"),
+        "업체명": vendor,
+        "분류": work_name,
+        "수량": qty,
+        "단가": unit,
+        "합계": unit * qty,
+    }
+
+
 @router.delete("/{log_id}")
 async def delete_log(log_id: int):
     ensure_repair_tables()

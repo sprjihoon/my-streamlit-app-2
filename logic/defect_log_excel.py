@@ -96,6 +96,8 @@ def create_defect_log_xlsx(logs: list[dict]) -> bytes:
         row = idx + 2
         for col, key in enumerate(TEXT_HEADERS, start=1):
             val = log.get(key)
+            if key == "처리결과" and not str(val or "").strip():
+                val = "보관"
             cell = ws.cell(row, col, val if val is not None else "")
             cell.alignment = Alignment(vertical="center", wrap_text=True)
             cell.border = THIN

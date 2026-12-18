@@ -130,6 +130,22 @@ export async function getRepairLogStats(params?: {
   return fetchApi<RepairLogStats>(`/repair-log/stats${qs ? `?${qs}` : ''}`);
 }
 
+export async function moveRepairLogToWork(id: number) {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+  const q = token ? `?token=${encodeURIComponent(token)}` : '';
+  return fetchApi<{
+    success: boolean;
+    work_log_id: number;
+    message: string;
+    날짜: string | null;
+    업체명: string;
+    분류: string;
+    수량: number;
+    단가: number;
+    합계: number;
+  }>(`/repair-log/${id}/move-to-work${q}`, { method: 'POST' });
+}
+
 export async function createRepairLog(data: {
   날짜: string;
   업체명?: string;

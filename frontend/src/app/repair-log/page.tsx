@@ -14,6 +14,7 @@ import {
   createRepairLog,
   updateRepairLog,
   deleteRepairLog,
+  moveRepairLogToWork,
   uploadRepairPhotos,
   getOldRepairPhotos,
   purgeOldRepairPhotos,
@@ -129,6 +130,8 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<RepairLog | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [moving, setMoving] = useState<RepairLog | null>(null);
+  const [moveSaving, setMoveSaving] = useState(false);
   const [purgingOld, setPurgingOld] = useState(false);
   const [excelExporting, setExcelExporting] = useState(false);
 
@@ -340,6 +343,7 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
                       </td>
                       <td>
                         <button onClick={() => setEditing(log)} style={{ ...btn('#3b82f6'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>수정</button>
+                        <button onClick={() => setMoving(log)} style={{ ...btn('#7c3aed'), padding: '0.25rem 0.5rem', fontSize: '0.75rem', marginRight: 4 }}>이동</button>
                         <button onClick={() => setDeletingId(log.id)} style={{ ...btn('#ef4444'), padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}>삭제</button>
                       </td>
                     </tr>
@@ -379,6 +383,39 @@ function LogsTab({ onMessage }: { onMessage: (m: { type: 'success' | 'error'; te
           onSaved={() => { setEditing(null); load(); }}
           onMessage={onMessage}
         />
+      )}
+      {moving && (
+        <Modal title="작업일지로 이동" onClose={() => { if (!moveSaving) setMoving(null); }}>
+          <p style={{ marginBottom: 8 }}>
+            {moving.날짜 || '-'} · {moving.업체명 || '-'} · {moving.작업 || '-'} · {moving.수량 ?? 0}개 · {formatPrice(moving.비용)}
+          </p>
+          <p style={{ marginBottom: 16, color: '#374151', fontSize: '0.9rem' }}>
+            날짜, 업체, 작업, 수량, 단가, 비고, 작성자는 작업일지에 그대로 갑니다. 상품명, 바코드, 옵션, 불량명, 사진은 작업일지에 칸이 없어 빠지고, 사진 파일은 서버에 남습니다.
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button onClick={() => setMoving(null)} className="btn btn-ghost" disabled={moveSaving}>취소</button>
+            <button
+              className="btn"
+              disabled={moveSaving}
+              style={btn('#7c3aed')}
+              onClick={async () => {
+                setMoveSaving(true);
+                try {
+                  const res = await moveRepairLogToWork(moving.id);
+                  onMessage({ type: 'success', text: res.message });
+                  setMoving(null);
+                  load();
+                } catch (e) {
+                  onMessage({ type: 'error', text: e instanceof Error ? e.message : '이동 실패' });
+                } finally {
+                  setMoveSaving(false);
+                }
+              }}
+            >
+              {moveSaving ? '옮기는 중…' : '작업일지로 이동'}
+            </button>
+          </div>
+        </Modal>
       )}
       {deletingId != null && (
         <ConfirmModal
