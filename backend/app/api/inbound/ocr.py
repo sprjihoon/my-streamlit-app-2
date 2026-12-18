@@ -19,7 +19,7 @@ from logic.db import get_connection
 
 from .barcode import _match_barcode, _update_barcode_master
 from .router import router
-from .utils import UPLOAD_DIR, _get_user, _recalc_batch_totals, logger
+from .utils import UPLOAD_DIR, _get_user, _recalc_batch_totals, logger, require_batch_actor
 
 # ─────────────────────────────────────
 # OCR (장끼 이미지 분석)
@@ -484,7 +484,7 @@ async def run_ocr(
 
     실패 시 기존 items, 배치 상태, 장끼 파일을 변경하지 않는다.
     """
-    user = _get_user(authorization)
+    user = require_batch_actor(authorization, batch_id)
 
     # 1. 배치 조회
     with get_connection() as con:

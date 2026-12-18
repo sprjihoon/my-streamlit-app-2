@@ -1,9 +1,11 @@
 """Shared inbound helpers. Behavior matches the former inbound module."""
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 import hashlib
 import hmac
+import json
 import logging
 import secrets
 import uuid
@@ -230,6 +232,146 @@ def _check_link_expiry(inbound_date_str: str) -> None:
         raise
     except Exception:
         pass  # 날짜 파싱 실패 시 허용
+
+
+def _grant_key() -> bytes:
+    return (settings.SECRET_KEY or "").encode("utf-8")
+
+
+def issue_inbound_link_grant(batch_id: str, works_user_id: str, name: str, inbound_date: str) -> str:
+    """봇 작업 링크에 붙는 서명. 이름은 표시용이고, 권한 키는 웍스 사용자 번호다."""
+    try:
+        day = _dt.date.fromisoformat(str(inbound_date or ""))
+    except Exception:
+        day = kst_today()
+    exp = _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min, tzinfo=_KST)
+    payload = {
+        "b": batch_id,
+        "u": str(works_user_id or ""),
+        "n": str(name or "")[:40],
+        "e": int(exp.timestamp()),
+    }
+    raw = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    sig = hmac.new(_grant_key(), raw.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{raw}.{sig}"
+
+
+def _parse_inbound_link_grant(token: str) -> Optional[dict]:
+    if not token or "." not in token:
+        return None
+    raw, sig = token.rsplit(".", 1)
+    if not raw or not sig:
+        return None
+    expected = hmac.new(_grant_key(), raw.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, sig):
+        return None
+    pad = raw + "=" * ((4 - len(raw) % 4) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(pad.encode("ascii")).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or not payload.get("b") or not payload.get("u"):
+        return None
+    return payload
+
+
+def _split_authorization(authorization: Optional[str]) -> tuple[str, str]:
+    if not authorization:
+        return "", ""
+    value = authorization.strip()
+    lower = value.lower()
+    if lower.startswith("inbound "):
+        return "inbound", value.split(None, 1)[1].strip()
+    if lower.startswith("bearer "):
+        return "bearer", value.split(None, 1)[1].strip()
+    return "bearer", value
+
+
+def _is_inbound_grant(authorization: Optional[str]) -> bool:
+    scheme, token = _split_authorization(authorization)
+    if scheme == "inbound":
+        return True
+    return bool(token) and _parse_inbound_link_grant(token) is not None
+
+
+def _actor_from_grant(grant: dict, batch_id: str) -> dict:
+    if not batch_id or grant.get("b") != batch_id:
+        raise HTTPException(status_code=401, detail="인증이 필요합니다.")
+    now = int(_dt.datetime.now(_dt.timezone.utc).timestamp())
+    if int(grant.get("e") or 0) <= now:
+        raise HTTPException(
+            status_code=410,
+            detail="입고 확인 링크가 만료되었습니다. 입고 일지에서 열어주세요.",
+        )
+    with get_connection() as con:
+        row = con.execute(
+            "SELECT inbound_date FROM inbound_batches WHERE id=?",
+            (batch_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="입고 배치를 찾을 수 없습니다.")
+    _check_link_expiry(row[0] or "")
+    nickname = str(grant.get("n") or "").strip()[:50] or "작업자"
+    return {
+        "user_id": str(grant.get("u") or ""),
+        "nickname": nickname,
+        "is_admin": False,
+        "via_bot_link": True,
+    }
+
+
+def require_batch_actor(authorization: Optional[str], batch_id: str) -> dict:
+    """로그인 세션 또는 이 입고 건의 봇 링크 서명."""
+    scheme, token = _split_authorization(authorization)
+    if scheme == "bearer" and token:
+        try:
+            return _get_user(f"Bearer {token}")
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+            grant = _parse_inbound_link_grant(token)
+            if grant:
+                return _actor_from_grant(grant, batch_id)
+            raise
+    if scheme == "inbound":
+        grant = _parse_inbound_link_grant(token)
+        if not grant:
+            raise HTTPException(status_code=401, detail="인증이 필요합니다.")
+        return _actor_from_grant(grant, batch_id)
+    raise HTTPException(status_code=401, detail="인증이 필요합니다.")
+
+
+def require_item_actor(authorization: Optional[str], item_id: str) -> tuple[dict, str]:
+    with get_connection() as con:
+        row = con.execute(
+            "SELECT batch_id FROM inbound_items WHERE id=?",
+            (item_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
+    return require_batch_actor(authorization, row[0]), row[0]
+
+
+def require_catalog_reader(authorization: Optional[str]) -> dict:
+    """업체 목록 조회. 봇 링크 서명은 그 입고 건이 살아 있을 때만 읽기를 허용한다."""
+    scheme, token = _split_authorization(authorization)
+    grant = None
+    if scheme == "bearer" and token:
+        try:
+            return _get_user(f"Bearer {token}")
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+            grant = _parse_inbound_link_grant(token)
+            if not grant:
+                raise
+    elif scheme == "inbound":
+        grant = _parse_inbound_link_grant(token)
+    if not grant:
+        raise HTTPException(status_code=401, detail="인증이 필요합니다.")
+    return _actor_from_grant(grant, str(grant.get("b") or ""))
 
 
 # ─────────────────────────────────────

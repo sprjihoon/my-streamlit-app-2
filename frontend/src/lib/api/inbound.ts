@@ -80,7 +80,9 @@ export interface InboundInboxPhoto {
 }
 
 function inboundHeaders(token: string) {
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  if (!token) return {};
+  if (token.startsWith('Inbound ')) return { Authorization: token };
+  return { Authorization: `Bearer ${token}` };
 }
 
 export async function listInboundBatches(
@@ -192,7 +194,7 @@ export async function runInboundOcr(token: string, batchId: string, file: File) 
   // 프록시 경유 (브라우저 → Vercel → Railway) → 장거리 TCP 유지 문제 해결
   const response = await fetch(`/api/ocr/batch/${encodeURIComponent(batchId)}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: inboundHeaders(token),
     body: form,
   });
   if (!response.ok) {

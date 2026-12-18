@@ -34,7 +34,32 @@ function getToken() {
   return localStorage.getItem('token') || '';
 }
 function inboundAuthHeaders(token: string) {
+  if (token.startsWith('Inbound ')) return { Authorization: token };
   return { Authorization: `Bearer ${token}` };
+}
+function grantWorkerName(grant: string) {
+  try {
+    const raw = grant.split('.')[0];
+    if (!raw) return '';
+    const pad = raw + '='.repeat((4 - (raw.length % 4)) % 4);
+    const bytes = Uint8Array.from(atob(pad.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as { n?: string };
+    return String(payload.n || '').trim();
+  } catch {
+    return '';
+  }
+}
+function workCredential(batchId: string) {
+  const params = new URLSearchParams(window.location.search);
+  const fromLink = params.get('key') || '';
+  if (fromLink) sessionStorage.setItem(`inbound-key:${batchId}`, fromLink);
+  const grant = fromLink || sessionStorage.getItem(`inbound-key:${batchId}`) || '';
+  const login = localStorage.getItem('token') || '';
+  const savedName = localStorage.getItem('inbound_worker_name') || '';
+  const linkedName = grantWorkerName(grant);
+  const name = savedName || linkedName;
+  if (!savedName && linkedName) localStorage.setItem('inbound_worker_name', linkedName);
+  return { token: login || (grant ? `Inbound ${grant}` : ''), name };
 }
 
 // ─── 색상 시스템 ──────────────────────
@@ -1300,10 +1325,23 @@ export default function InboundWorkPage() {
   const reload = useCallback(async (tok: string) => {
     if (!id) return;
     setLoading(true);
+    let auth = tok;
     try {
-      const data = await getInboundBatch(tok, id);
+      let data: InboundBatch;
+      try {
+        data = await getInboundBatch(auth, id);
+      } catch (e: unknown) {
+        if (auth.startsWith('Inbound ') && e instanceof ApiError && e.status === 401) {
+          sessionStorage.removeItem(`inbound-key:${id}`);
+          setToken('');
+          auth = '';
+          data = await getInboundBatch('', id);
+        } else {
+          throw e;
+        }
+      }
       setBatch(data);
-      listInboundInboxPhotos(tok, id)
+      listInboundInboxPhotos(auth, id)
         .then(r => setInboxPhotos(r.photos))
         .catch(() => setInboxPhotos([]));
     } catch (e: unknown) {
@@ -1317,11 +1355,10 @@ export default function InboundWorkPage() {
   }, [id]);
 
   useEffect(() => {
-    const tok  = localStorage.getItem('token') || '';
-    const name = localStorage.getItem('inbound_worker_name') || '';
-    setToken(tok); setWorkerName(name); setNameInput(name);
-    reload(tok);
-  }, [reload]);
+    const cred = id ? workCredential(id) : { token: '', name: '' };
+    setToken(cred.token); setWorkerName(cred.name); setNameInput(cred.name);
+    reload(cred.token);
+  }, [reload, id]);
 
   async function handleOcr(file: File) {
     if (!batch) return;

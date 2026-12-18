@@ -17,8 +17,11 @@ from .utils import (
     _check_link_expiry,
     _get_user,
     _image_url,
+    _is_inbound_grant,
     _save_upload,
     logger,
+    require_batch_actor,
+    require_item_actor,
 )
 
 # ── 제품 사진 업로드 ──────────────────
@@ -36,7 +39,9 @@ async def upload_item_photo(
         if not item_row:
             raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
         batch_id = item_row[0]
-        if not authorization:
+        if _is_inbound_grant(authorization):
+            require_batch_actor(authorization, batch_id)
+        elif not authorization:
             date_row = con.execute(
                 "SELECT inbound_date FROM inbound_batches WHERE id=?", (batch_id,)
             ).fetchone()
@@ -67,7 +72,7 @@ def delete_item_photo(
     photo_id: str,
     authorization: Optional[str] = Header(None),
 ):
-    _get_user(authorization)
+    require_item_actor(authorization, item_id)
     with get_connection() as con:
         row = con.execute(
             "SELECT filename FROM inbound_item_photos WHERE id=? AND item_id=?",
@@ -100,8 +105,15 @@ def serve_photo(
 
 # ── 미매칭 inbox 사진 정리 ────────────────────────────────────
 
-def _open_batch_or_user(authorization: Optional[str], inbound_date: Optional[str]) -> None:
-    """로그인 사용자는 통과하고, 공개 링크는 입고일 자정까지만 허용한다."""
+def _open_batch_or_user(
+    authorization: Optional[str],
+    inbound_date: Optional[str],
+    batch_id: str = "",
+) -> None:
+    """로그인 사용자는 통과하고, 봇 링크 서명과 공개 링크는 입고일 자정까지만 허용한다."""
+    if _is_inbound_grant(authorization):
+        require_batch_actor(authorization, batch_id)
+        return
     if authorization:
         _get_user(authorization)
         return
@@ -164,7 +176,7 @@ def list_inbox_photos(
         ).fetchone()
         if not batch_row:
             raise HTTPException(status_code=404, detail="입고 배치를 찾을 수 없습니다.")
-        _open_batch_or_user(authorization, batch_row[0])
+        _open_batch_or_user(authorization, batch_row[0], batch_id)
         rows = con.execute(
             """SELECT id, sha256, filename, stored_filename, item_id, is_deleted, created_at
                FROM inbound_product_photo_inbox
@@ -209,7 +221,7 @@ def link_inbox_photo_to_item(
     """
     with get_connection() as con:
         item_date = con.execute(
-            """SELECT b.inbound_date
+            """SELECT b.inbound_date, i.batch_id
                FROM inbound_items i
                JOIN inbound_batches b ON i.batch_id = b.id
                WHERE i.id=?""",
@@ -217,7 +229,7 @@ def link_inbox_photo_to_item(
         ).fetchone()
         if not item_date:
             raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
-        _open_batch_or_user(authorization, item_date[0])
+        _open_batch_or_user(authorization, item_date[0], item_date[1])
         # inbox 사진 조회
         inbox = con.execute(
             "SELECT id, batch_id, stored_filename, is_deleted FROM inbound_product_photo_inbox WHERE id=?",
@@ -300,7 +312,7 @@ def unlink_inbox_photo_from_item(
     """
     with get_connection() as con:
         item_date = con.execute(
-            """SELECT b.inbound_date
+            """SELECT b.inbound_date, i.batch_id
                FROM inbound_items i
                JOIN inbound_batches b ON i.batch_id = b.id
                WHERE i.id=?""",
@@ -308,7 +320,7 @@ def unlink_inbox_photo_from_item(
         ).fetchone()
         if not item_date:
             raise HTTPException(status_code=404, detail="품목을 찾을 수 없습니다.")
-        _open_batch_or_user(authorization, item_date[0])
+        _open_batch_or_user(authorization, item_date[0], item_date[1])
         inbox = con.execute(
             "SELECT stored_filename FROM inbound_product_photo_inbox WHERE id=?",
             (inbox_photo_id,)

@@ -10,7 +10,13 @@ from logic.db import get_connection
 
 from .router import router
 from .schemas import VendorAliasUpdate
-from .utils import _get_user, _image_url, _image_url_defect, _image_url_repair
+from .utils import (
+    _get_user,
+    _image_url,
+    _image_url_defect,
+    _image_url_repair,
+    require_catalog_reader,
+)
 
 # ─────────────────────────────────────
 # 라우터
@@ -369,7 +375,7 @@ def list_inbound_vendors(
     최근 입고 실적 업체 (recent) 를 분리 반환.
     각 등록 업체에 별칭(aliases) 포함.
     """
-    _get_user(authorization)
+    require_catalog_reader(authorization)
     with get_connection() as con:
         # repair_barcode 등록 업체 + 별칭
         barcode_vendors = [r[0] for r in con.execute(
@@ -396,7 +402,7 @@ def list_inbound_vendors(
 @router.get("/vendor-aliases")
 def get_vendor_aliases(authorization: Optional[str] = Header(None)):
     """등록된 벤더 별칭 전체 조회"""
-    _get_user(authorization)
+    require_catalog_reader(authorization)
     with get_connection() as con:
         rows = con.execute(
             "SELECT canonical, aliases, memo FROM inbound_vendor_aliases ORDER BY canonical"

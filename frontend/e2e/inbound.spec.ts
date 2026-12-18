@@ -208,6 +208,64 @@ test('bot inbox photos sit below the item and the finish button', async ({ page 
   await expect(page.locator('.ops-photo-cap', { hasText: '매칭완료' })).toBeVisible();
 });
 
+test('a bot link key unlocks edit buttons without a site login', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    localStorage.removeItem('isAdmin');
+  });
+  const batch = {
+    ...SAMPLE_BATCH,
+    items: [{
+      id: 'item-1',
+      batch_id: 'batch-1',
+      line_no: 1,
+      item_name: '티셔츠',
+      janggi_qty: 2,
+      actual_qty: 2,
+      normal_qty: 2,
+      defect_qty: 0,
+      missing_qty: 0,
+      status: 'confirmed',
+      status_label: '확인',
+      actual_qty_confirmed: true,
+      photo_decision: 'none',
+      photos: [],
+    }],
+  };
+  await page.route('http://localhost:8000/inbound/batches/batch-1', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(batch) });
+  });
+  await page.route('http://localhost:8000/inbound/batches/batch-1/inbox', async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ photos: [], total: 0, unmatched: 0 }),
+    });
+  });
+
+  await page.goto('/inbound/batch-1');
+  await expect(page.getByText('티셔츠')).toBeVisible();
+  await expect(page.getByRole('button', { name: '수정', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /품목 추가/ })).toHaveCount(0);
+
+  const payload = Buffer.from(JSON.stringify({ b: 'batch-1', u: 'works-1', n: '김입고', e: 9999999999 }), 'utf8').toString('base64url');
+  const key = `${payload}.screen-only`;
+  const authed = page.waitForRequest((request) => (
+    request.method() === 'GET' && request.url().includes('/inbound/batches/batch-1') && !request.url().includes('/inbox')
+  ));
+  await page.goto(`/inbound/batch-1?key=${encodeURIComponent(key)}`);
+  const request = await authed;
+  expect(request.headers().authorization).toBe(`Inbound ${key}`);
+  await expect(page.getByRole('button', { name: '수정', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '삭제', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /품목 추가/ })).toBeVisible();
+  await expect(page.getByText('장끼 재분석')).toBeVisible();
+  await expect(page.getByText('수량 전부 장끼와 동일')).toBeVisible();
+  await expect(page.getByPlaceholder('이름을 입력하세요')).toHaveCount(0);
+});
+
 test('staff cannot see inbound delete and the next page asks for the following fifty', async ({ page }) => {
   await seedSession(page, STAFF);
   await installApi(page, STAFF);

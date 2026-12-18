@@ -22,6 +22,8 @@ from .utils import (
     _check_link_expiry,
     _get_item_photos,
     _get_user,
+    _is_inbound_grant,
+    require_batch_actor,
     _recalc_batch_totals,
     _serialize_batch,
     _serialize_item,
@@ -120,8 +122,10 @@ def get_batch(
         """, (batch_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="입고 배치를 찾을 수 없습니다.")
-        # 비로그인 공개 접근: 당일 자정 이후 만료
-        if not authorization:
+        # 봇 링크 서명은 그 입고 건·당일만. 로그인 세션은 지난 입고도 연다.
+        if _is_inbound_grant(authorization):
+            require_batch_actor(authorization, batch_id)
+        elif not authorization:
             _check_link_expiry(row[2])  # row[2] = inbound_date
         batch = _serialize_batch(row)
 
@@ -345,16 +349,21 @@ def close_batch(
 
         # ── 입고 완료: 실수량 = 정상 + 불량, 사진 처리결정 후 done ──────────
         if close_type == "am":
-            if authorization:
+            if authorization and not _is_inbound_grant(authorization):
                 user = _get_user(authorization)
                 closer_name = user["nickname"]
                 closer_id = user["user_id"]
             else:
-                _check_link_expiry(batch_row[4] or "")
-                closer_name = (body.closed_by or "").strip()[:50]
+                if _is_inbound_grant(authorization):
+                    actor = require_batch_actor(authorization, batch_id)
+                    closer_name = (body.closed_by or actor["nickname"] or "").strip()[:50]
+                    closer_id = actor["user_id"] or closer_name
+                else:
+                    _check_link_expiry(batch_row[4] or "")
+                    closer_name = (body.closed_by or "").strip()[:50]
+                    closer_id = closer_name
                 if not closer_name:
                     return {"ok": False, "warning": "상단에 이름을 입력한 뒤 입고 확인 완료를 눌러주세요."}
-                closer_id = closer_name
             if current_status == "done":
                 return {"ok": False, "warning": "이미 입고 완료된 건입니다."}
             if current_status not in ("confirming", "ocr_pending", "inbound_done", "grading", "repairing"):

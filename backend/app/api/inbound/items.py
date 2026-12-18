@@ -17,8 +17,10 @@ from .utils import (
     UPLOAD_DIR,
     _PHOTO_DECISION_VALUES,
     _check_link_expiry,
-    _get_user,
+    _is_inbound_grant,
     _recalc_batch_totals,
+    require_batch_actor,
+    require_item_actor,
     save_inbound_split,
 )
 
@@ -30,7 +32,7 @@ def add_item(
     body: InboundItemCreate,
     authorization: Optional[str] = Header(None),
 ):
-    _get_user(authorization)
+    require_batch_actor(authorization, batch_id)
     with get_connection() as con:
         if not con.execute("SELECT 1 FROM inbound_batches WHERE id=?", (batch_id,)).fetchone():
             raise HTTPException(status_code=404, detail="입고 배치를 찾을 수 없습니다.")
@@ -67,8 +69,10 @@ def update_item(
     authorization: Optional[str] = Header(None),
 ):
     # 실수량 입력은 로그인 없이도 가능 — confirmed_by로 입력자 이름 기록
-    # 비로그인 공개 접근: 당일 자정 이후 만료
-    if not authorization:
+    # 봇 링크 서명은 그 입고 건·당일만, 그 외 공개 접근은 당일 자정까지.
+    if _is_inbound_grant(authorization):
+        require_item_actor(authorization, item_id)
+    elif not authorization:
         with get_connection() as con:
             batch_info = con.execute(
                 """SELECT b.inbound_date FROM inbound_items i
@@ -253,8 +257,8 @@ def delete_item(
     item_id: str,
     authorization: Optional[str] = Header(None),
 ):
-    user = _get_user(authorization)
-    if not user["is_admin"]:
+    user, _batch_id = require_item_actor(authorization, item_id)
+    if not user["is_admin"] and not user.get("via_bot_link"):
         raise HTTPException(status_code=403, detail="관리자만 삭제할 수 있습니다.")
     with get_connection() as con:
         batch_row = con.execute("SELECT batch_id FROM inbound_items WHERE id=?", (item_id,)).fetchone()

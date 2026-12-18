@@ -1125,3 +1125,107 @@ def test_34c_expired_public_link_cannot_close(isolated_runtime):
         json={"close_type": "am", "closed_by": "김작업"},
     )
     assert expired.status_code == 410
+
+
+def test_35_bot_link_grant_opens_that_batch_only(isolated_runtime):
+    """봇 링크의 서명은 그 입고 건에서만 로그인과 같은 수정·삭제를 연다. 이름만으로는 안 된다."""
+    from urllib.parse import parse_qs, urlparse
+
+    from backend.app.api.inbound.utils import (
+        _parse_inbound_link_grant,
+        issue_inbound_link_grant,
+        kst_today,
+    )
+    from backend.app.api.repair_log.common import ensure_repair_tables
+    from backend.app.services.inbound_bot import _link_actor, _work_link
+
+    client, _headers = _inbound_client(isolated_runtime["db"])
+    ensure_repair_tables()
+    today = kst_today().isoformat()
+    batch_id, item_id = _seed_inbound_line(
+        isolated_runtime["db"], janggi=2, actual=2, normal=2, defect=0, confirmed=1, photo="none",
+    )
+    other_id, _other_item = _seed_inbound_line(isolated_runtime["db"], janggi=1)
+    photo_id = uuid.uuid4().hex
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute(
+            "UPDATE inbound_batches SET inbound_date=? WHERE id IN (?, ?)",
+            (today, batch_id, other_id),
+        )
+        con.execute(
+            "INSERT INTO users (username, password_hash, nickname, is_admin) VALUES (?,?,?,?)",
+            ("staff-inbound", "x", "직원", 0),
+        )
+        staff_id = con.execute("SELECT user_id FROM users WHERE username='staff-inbound'").fetchone()[0]
+        con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", ("staff-tok", staff_id))
+        con.execute(
+            "INSERT INTO inbound_item_photos (id, item_id, batch_id, filename) VALUES (?,?,?,?)",
+            (photo_id, item_id, batch_id, "missing.jpg"),
+        )
+        con.commit()
+
+    assert "key=" not in _work_link(batch_id)
+    actor = _link_actor.set(("works-user-1", "김입고"))
+    try:
+        link = _work_link(batch_id)
+    finally:
+        _link_actor.reset(actor)
+    grant = parse_qs(urlparse(link).query)["key"][0]
+    parsed = _parse_inbound_link_grant(grant)
+    assert parsed["u"] == "works-user-1"
+    assert parsed["n"] == "김입고"
+    assert "김입고" not in link
+
+    auth = {"Authorization": f"Inbound {grant}"}
+    other = {"Authorization": f"Inbound {issue_inbound_link_grant(other_id, 'works-user-1', '김입고', today)}"}
+    body = {"item_name": "추가셔츠", "janggi_qty": 1}
+
+    assert client.post(f"/inbound/batches/{batch_id}/items", json=body).status_code == 401
+    assert client.post(f"/inbound/batches/{batch_id}/items", headers=other, json=body).status_code == 401
+    assert client.post(
+        f"/inbound/batches/{batch_id}/items",
+        headers={"Authorization": "Inbound name-only"},
+        json=body,
+    ).status_code == 401
+    tampered = grant[:-1] + ("a" if grant[-1] != "a" else "b")
+    assert client.post(
+        f"/inbound/batches/{batch_id}/items",
+        headers={"Authorization": f"Inbound {tampered}"},
+        json=body,
+    ).status_code == 401
+    expired_grant = issue_inbound_link_grant(batch_id, "works-user-1", "김입고", "2026-12-10")
+    assert client.post(
+        f"/inbound/batches/{batch_id}/items",
+        headers={"Authorization": f"Inbound {expired_grant}"},
+        json=body,
+    ).status_code == 410
+
+    added = client.post(f"/inbound/batches/{batch_id}/items", headers=auth, json=body)
+    assert added.status_code == 201
+    new_id = added.json()["id"]
+    assert client.delete(f"/inbound/items/{new_id}", headers={"Authorization": "Bearer staff-tok"}).status_code == 403
+    assert client.delete(f"/inbound/items/{new_id}", headers=other).status_code == 401
+    assert client.delete(f"/inbound/items/{new_id}", headers=auth).status_code == 200
+
+    assert client.delete(
+        f"/inbound/items/{item_id}/photos/{photo_id}",
+        headers=auth,
+    ).status_code == 200
+    assert client.get("/inbound/vendors", headers=auth).status_code == 200
+    assert client.get("/inbound/vendor-aliases", headers=auth).status_code == 200
+    assert client.get("/inbound/vendors").status_code == 401
+    assert client.put(
+        "/inbound/vendor-aliases/화주",
+        headers=auth,
+        json={"aliases": ["다른이름"]},
+    ).status_code == 401
+
+    opened = client.get(f"/inbound/batches/{batch_id}", headers=auth)
+    assert opened.status_code == 200
+    closed = client.post(
+        f"/inbound/batches/{batch_id}/close",
+        headers=auth,
+        json={"close_type": "am", "closed_by": "김입고"},
+    )
+    assert closed.status_code == 200
+    assert closed.json()["ok"] is True

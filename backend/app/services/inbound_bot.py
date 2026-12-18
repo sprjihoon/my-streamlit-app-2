@@ -11,18 +11,42 @@ backend/app/services/inbound_bot.py - 입고모드 봇 흐름
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import logging
 import re
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
+from backend.app.api.inbound.utils import issue_inbound_link_grant
 from backend.app.config import settings
 from backend.app.services.conversation_state import get_conversation_manager
 from logic.db import get_connection
 
 logger = logging.getLogger(__name__)
+_link_actor: contextvars.ContextVar[tuple[str, str]] = contextvars.ContextVar(
+    "inbound_link_actor",
+    default=("", ""),
+)
+
+
+def _bind_link_actor(fn):
+    """이 요청에서 만드는 작업 링크에 웍스 사용자 서명을 붙인다."""
+    async def wrapped(*args, **kwargs):
+        user_id = kwargs.get("user_id", args[0] if args else "")
+        user_name = kwargs.get("user_name")
+        if user_name is None and "user_name" in fn.__code__.co_varnames:
+            index = fn.__code__.co_varnames.index("user_name")
+            if len(args) > index:
+                user_name = args[index]
+        token = _link_actor.set((str(user_id or ""), str(user_name or "")))
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            _link_actor.reset(token)
+    return wrapped
 
 # ─────────────────────────────────────
 # 상수
@@ -365,7 +389,22 @@ def _update_item_status(item_id: str, missing_qty: int) -> None:
 
 def _work_link(batch_id: str) -> str:
     base = settings.FRONTEND_URL.rstrip("/")
-    return f"{base}/inbound/{batch_id}"
+    plain = f"{base}/inbound/{batch_id}"
+    works_user_id, user_name = _link_actor.get()
+    if not works_user_id:
+        return plain
+    batch = _get_batch(batch_id) or {}
+    try:
+        grant = issue_inbound_link_grant(
+            batch_id,
+            works_user_id,
+            user_name or "",
+            str(batch.get("inbound_date") or ""),
+        )
+    except Exception:
+        logger.exception("입고 링크 권한 발급 실패")
+        return plain
+    return f"{plain}?key={quote(grant, safe='')}"
 
 
 # ─────────────────────────────────────
@@ -476,6 +515,7 @@ async def _run_ocr_and_match(batch_id: str, image_data: bytes, filename: str, ve
 # 텍스트 메시지 핸들러
 # ─────────────────────────────────────
 
+@_bind_link_actor
 async def handle_user_text(
     user_id: str,
     channel_id: str,
@@ -689,6 +729,7 @@ def _handle_photo_end(batch_id: str, user_id: str, channel_id: str) -> str:
 # 이미지 수신 핸들러
 # ─────────────────────────────────────
 
+@_bind_link_actor
 async def handle_image(
     user_id: str,
     channel_id: str,
