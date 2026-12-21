@@ -455,12 +455,24 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
 
-def issue_label_grant(shipment_id: int, works_user_id: str, name: str, *, now: Optional[float] = None) -> str:
-    """접수 1건의 송장만 볼 수 있는 서명. 목록·취소·다른 접수에는 쓸 수 없고 시간이 지나면 만료된다."""
+LABEL_GRANT_MAX_IDS = 20
+
+
+def issue_label_grant(
+    shipment_ids: int | list[int],
+    works_user_id: str,
+    name: str,
+    *,
+    now: Optional[float] = None,
+) -> str:
+    """지정한 접수들의 송장만 볼 수 있는 서명. 목록·취소·다른 접수에는 쓸 수 없고 시간이 지나면 만료된다."""
+    ids = [int(shipment_ids)] if isinstance(shipment_ids, int) else [int(item) for item in shipment_ids]
+    if not ids or len(ids) > LABEL_GRANT_MAX_IDS:
+        raise ValueError(f"송장 링크는 1건에서 {LABEL_GRANT_MAX_IDS}건까지만 만들 수 있습니다.")
     issued = int(now if now is not None else time.time())
     payload = {
         "k": _LABEL_GRANT_KIND,
-        "s": int(shipment_id),
+        "s": ids,
         "u": str(works_user_id or ""),
         "n": str(name or "")[:40],
         "e": issued + LABEL_GRANT_TTL_SECONDS,
@@ -492,12 +504,25 @@ def _decode_label_grant(token: str) -> Optional[dict[str, Any]]:
     return payload
 
 
-def _require_shipment_reader(token: str, shipment_id: int) -> dict[str, Any]:
-    """로그인 세션이거나, 이 접수 1건에 대한 유효한 송장 링크여야 한다."""
+def _grant_ids(grant: dict[str, Any]) -> set[int]:
+    """링크에 담긴 접수 번호들. 예전 한 건짜리 링크(숫자 하나)도 읽는다."""
+    raw = grant.get("s")
+    items = raw if isinstance(raw, list) else [raw]
+    ids: set[int] = set()
+    for item in items:
+        try:
+            ids.add(int(item))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def _require_shipments_reader(token: str, shipment_ids: list[int]) -> dict[str, Any]:
+    """로그인 세션이거나, 요청한 접수가 모두 링크에 담긴 접수여야 한다."""
     grant = _decode_label_grant(token)
     if grant is None:
         return _get_user(token)
-    if int(grant.get("s") or 0) != int(shipment_id):
+    if not shipment_ids or not {int(item) for item in shipment_ids} <= _grant_ids(grant):
         raise HTTPException(status_code=403, detail="이 송장을 볼 수 없는 링크입니다.")
     if int(grant.get("e") or 0) <= int(time.time()):
         raise HTTPException(
@@ -510,6 +535,10 @@ def _require_shipment_reader(token: str, shipment_id: int) -> dict[str, Any]:
         "is_admin": False,
         "via_bot_link": True,
     }
+
+
+def _require_shipment_reader(token: str, shipment_id: int) -> dict[str, Any]:
+    return _require_shipments_reader(token, [shipment_id])
 
 
 def _load_shipment(shipment_id: int) -> dict[str, Any]:
@@ -930,9 +959,11 @@ def delete_domestic_saved_recipient(recipient_id: int, token: str):
 
 @router.get("/labels")
 def domestic_labels(token: str, ids: str = "", format: str = "pdf"):
-    _get_user(token)
-    ensure_domestic_tables()
+    if _decode_label_grant(token) is None:
+        _get_user(token)  # 로그인 확인이 번호 검사보다 먼저다.
     wanted = _parse_label_ids(ids)
+    _require_shipments_reader(token, wanted)
+    ensure_domestic_tables()
     items = [_load_shipment(shipment_id) for shipment_id in wanted]
     if format != "pdf":
         return {"ok": True, "items": items}

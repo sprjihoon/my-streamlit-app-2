@@ -579,7 +579,7 @@ def test_signed_link_cannot_do_anything_else(isolated_runtime, api):
     assert api.get("/domestic-shipping", params={"token": grant}).status_code == 401
     assert api.get("/domestic-shipping/vendors", params={"token": grant}).status_code == 401
     assert api.get("/domestic-shipping/meta", params={"token": grant}).status_code == 401
-    assert api.get("/domestic-shipping/labels", params={"token": grant, "ids": str(shipment_id)}).status_code == 401
+    assert api.get("/domestic-shipping/labels", params={"token": "bad", "ids": str(shipment_id)}).status_code == 401
     assert api.post(f"/domestic-shipping/{shipment_id}/cancel", params={"token": grant, "confirm": "true"}).status_code == 401
     assert api.delete(f"/domestic-shipping/{shipment_id}", params={"token": grant}).status_code == 401
     assert _rows(isolated_runtime["db"])[0]["status"] == "requested"
@@ -647,3 +647,186 @@ def test_reply_never_prints_the_secret_key_or_other_people(isolated_runtime, epo
     assert STRONG_KEY not in reply
     assert "스프링풀필먼트" not in reply  # 보내는 사람 주소 등 업체 정보는 링크 안내문에 넣지 않는다.
     assert "01012345678" not in reply
+
+
+# ─────────────────────────────────────
+# 박스 여러 개 (같은 받는 사람, 송장 N장)
+# ─────────────────────────────────────
+
+
+def _make_boxes(count, text_extra=None):
+    say("택배 접수할게")
+    say(FIELDS + (text_extra if text_extra is not None else f"\n박스: {count}"))
+    return say("네")
+
+
+def test_box_count_is_not_confused_with_goods_qty(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n박스: 3\n수량: 2")
+    assert "송장 3장" in reply
+    assert "수량: 2" in reply
+    say("네")
+    assert len(epost) == 3
+    assert all(call["qty"] == 2 for call in epost)  # 상품 개수는 박스 수와 별개
+
+
+def test_goods_qty_alone_never_makes_more_labels(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n수량: 5")
+    assert "송장" not in reply.split("접수할까요")[0].split("박스:")[1].split("\n")[0]
+    say("네")
+    assert len(epost) == 1 and epost[0]["qty"] == 5
+
+
+def test_several_boxes_create_one_bot_shipment_per_box_with_one_link(isolated_runtime, epost):
+    reply = _make_boxes(3)
+
+    assert len(epost) == 3
+    rows = _rows(isolated_runtime["db"])
+    assert len(rows) == 3
+    assert {row["source"] for row in rows} == {"bot"}
+    assert {row["created_by"] for row in rows} == {NAME}
+    assert {row["recipient_name"] for row in rows} == {"홍길동"}
+    assert len({row["tracking_no"] for row in rows}) == 3
+    assert all(row["goods_name"] == "의류" and row["box_size"] == "MICRO" for row in rows)
+
+    assert "송장 3장" in reply
+    for row in rows:
+        assert row["tracking_no"] in reply
+    ids = ",".join(str(row["id"]) for row in rows)
+    assert f"{BASE}/domestic-print/batch?ids={ids}&g=" in reply
+    assert "1장당" in reply
+    assert _draft() == {}
+
+
+def test_summary_for_several_boxes_needs_a_yes_first(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n박스: 4")
+    assert "극소 4개 → 송장 4장" in reply
+    assert epost == [] and _rows(isolated_runtime["db"]) == []
+
+
+def test_single_box_keeps_the_single_label_link(isolated_runtime, epost):
+    reply = _make_boxes(1)
+    assert "/domestic-print/batch" not in reply
+    assert re.search(r"/domestic-print/\d+\?g=", reply)
+
+
+def test_more_than_the_limit_is_rejected_and_the_summary_stays_at_one_box(isolated_runtime, epost):
+    say("택배 접수할게")
+    reply = say(FIELDS + f"\n박스: {shipping_domestic.MAX_LABELS + 1}")
+    assert f"1~{shipping_domestic.MAX_LABELS} 사이" in reply
+    assert "박스: 극소 (기본)" in reply and "송장" not in reply.split("확인이 필요해요")[0]
+    assert "box_quantity" not in _draft()["fields"]
+    assert epost == []
+    say("네")
+    assert len(epost) == 1  # 초과 값은 버려졌고, 사용자가 본 요약(박스 1개)대로만 접수된다.
+
+def test_exactly_the_limit_is_accepted(isolated_runtime, epost):
+    _make_boxes(shipping_domestic.MAX_LABELS)
+    assert len(epost) == shipping_domestic.MAX_LABELS
+
+
+def test_partial_placement_reports_the_rest_and_clears_the_draft(isolated_runtime, epost, monkeypatch):
+    original = dom.insert_order
+    state = {"n": 0}
+
+    def flaky(params):
+        state["n"] += 1
+        if state["n"] == 3:
+            raise EpostError("일시 오류")
+        return original(params)
+
+    monkeypatch.setattr(dom, "insert_order", flaky)
+    reply = _make_boxes(4)
+
+    rows = _rows(isolated_runtime["db"])
+    assert len(rows) == 2
+    assert "4장 중 2장만" in reply
+    assert "나머지 2장" in reply
+    for row in rows:
+        assert row["tracking_no"] in reply
+    assert _draft() == {}  # 같은 내용을 다시 접수해 중복이 생기지 않게 한다.
+
+
+def test_a_repeated_yes_does_not_order_the_boxes_again(isolated_runtime, epost):
+    _make_boxes(3)
+    say("네")
+    assert len(epost) == 3
+    assert len(_rows(isolated_runtime["db"])) == 3
+
+
+def test_batch_link_opens_only_its_own_labels(isolated_runtime, api):
+    reply = _make_boxes(3)
+    match = re.search(r"/domestic-print/batch\?ids=([\d,]+)&g=([^\s]+)", reply)
+    assert match, reply
+    ids = [int(item) for item in match.group(1).split(",")]
+    grant = match.group(2)
+
+    pdf = api.get("/domestic-shipping/labels", params={"token": grant, "ids": match.group(1), "format": "pdf"})
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    for one in ids:
+        assert api.get(f"/domestic-shipping/{one}", params={"token": grant}).status_code == 200
+        assert api.get(f"/domestic-shipping/{one}/label", params={"token": grant, "format": "pdf"}).status_code == 200
+
+    # 링크에 없는 접수는 같은 사용자 것이라도 열리지 않는다.
+    shipping_bot.clear_draft(UID, shipping_bot.scope_channel(UID, CID))
+    say("택배 접수할게")
+    say("받는분: 박두번\n연락처: 010-5555-4444\n주소: 서울시 강남구 테헤란로 152\n우편번호: 06236")
+    other_id = int(re.search(r"/domestic-print/(\d+)", say("네")).group(1))
+    assert other_id not in ids
+    assert api.get("/domestic-shipping/labels", params={"token": grant, "ids": str(other_id), "format": "pdf"}).status_code == 403
+    mixed = ",".join(str(item) for item in ids + [other_id])
+    assert api.get("/domestic-shipping/labels", params={"token": grant, "ids": mixed, "format": "pdf"}).status_code == 403
+    assert api.get(f"/domestic-shipping/{other_id}", params={"token": grant}).status_code == 403
+    assert api.get("/domestic-shipping/labels", params={"token": grant, "ids": ""}).status_code in (400, 403, 422)
+
+
+def test_batch_link_cannot_do_anything_else(isolated_runtime, api):
+    reply = _make_boxes(2)
+    match = re.search(r"ids=([\d,]+)&g=([^\s]+)", reply)
+    first_id = int(match.group(1).split(",")[0])
+    grant = match.group(2)
+    assert api.get("/domestic-shipping", params={"token": grant}).status_code == 401
+    assert api.post(f"/domestic-shipping/{first_id}/cancel", params={"token": grant, "confirm": "true"}).status_code == 401
+    assert api.delete(f"/domestic-shipping/{first_id}", params={"token": grant}).status_code == 401
+    assert {row["status"] for row in _rows(isolated_runtime["db"])} == {"requested"}
+
+
+def test_batch_link_expires_and_cannot_be_forged(isolated_runtime, api):
+    reply = _make_boxes(2)
+    ids = re.search(r"ids=([\d,]+)&g=", reply).group(1)
+    id_list = [int(item) for item in ids.split(",")]
+    old = issue_label_grant(id_list, UID, NAME, now=time.time() - dom.LABEL_GRANT_TTL_SECONDS - 60)
+    assert api.get("/domestic-shipping/labels", params={"token": old, "ids": ids, "format": "pdf"}).status_code == 410
+    good = issue_label_grant(id_list, UID, NAME)
+    raw, sig = good.split(".")
+    assert api.get("/domestic-shipping/labels", params={"token": raw + "." + "0" * len(sig), "ids": ids}).status_code == 401
+    wider = issue_label_grant(id_list + [id_list[-1] + 1], UID, NAME).split(".")[0]
+    assert api.get("/domestic-shipping/labels", params={"token": wider + "." + sig, "ids": ids}).status_code == 401
+
+
+def test_grant_for_a_single_id_and_legacy_integer_grants_still_work(isolated_runtime, api):
+    shipment_id, grant = _make_shipment(isolated_runtime)
+    assert api.get(f"/domestic-shipping/{shipment_id}/label", params={"token": grant, "format": "pdf"}).status_code == 200
+    # 이미 보낸 예전 링크는 번호가 숫자 하나로 들어 있다.
+    legacy = _legacy_grant(shipment_id)
+    assert api.get(f"/domestic-shipping/{shipment_id}/label", params={"token": legacy, "format": "pdf"}).status_code == 200
+    assert api.get(f"/domestic-shipping/{shipment_id + 1}/label", params={"token": legacy, "format": "pdf"}).status_code == 403
+
+
+def _legacy_grant(shipment_id):
+    import base64
+    import hashlib
+    import hmac
+
+    payload = {"k": dom._LABEL_GRANT_KIND, "s": int(shipment_id), "u": UID, "n": NAME, "e": int(time.time()) + 600}
+    raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+    key = dom._label_grant_key()
+    sig = hmac.new(key, raw.encode(), hashlib.sha256).hexdigest()
+    return f"{raw}.{sig}"
+
+
+def test_grant_limits(isolated_runtime, epost):
+    with pytest.raises(ValueError):
+        issue_label_grant([], UID, NAME)
+    with pytest.raises(ValueError):
+        issue_label_grant(list(range(1, dom.LABEL_GRANT_MAX_IDS + 2)), UID, NAME)
+    assert issue_label_grant(list(range(1, dom.LABEL_GRANT_MAX_IDS + 1)), UID, NAME)

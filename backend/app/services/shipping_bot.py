@@ -151,7 +151,9 @@ _HELP_BODY = {
         "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 서울시 강남구 …\n"
         "말로 풀어 써도 돼요. 빠진 항목은 제가 물어볼게요.\n"
         f"품명·수량을 말하지 않으면 {shipping_domestic.DEFAULT_GOODS_NAME} {shipping_domestic.DEFAULT_GOODS_QTY}개, "
-        f"{shipping_domestic.DEFAULT_BOX_LABEL} 박스로 접수해요. "
+        f"{shipping_domestic.DEFAULT_BOX_LABEL} 박스로 접수해요.\n"
+        f"같은 분께 박스가 여러 개면 '박스 3개'처럼 보내 주세요. 박스 1개당 송장 1장이고, 한 번에 {shipping_domestic.MAX_LABELS}장까지예요. "
+        "받는 분이 여러 명이면 한 명씩 접수해 주세요.\n"
         "우편번호는 주소에서 찾아 보고, 못 찾으면 물어볼게요.\n"
         "내용을 보여 드리면 '네'라고 보내 주세요. 접수가 끝나면 송장 출력 링크를 바로 보내 드려요."
     ),
@@ -252,7 +254,11 @@ def render_domestic_summary(prepared: "shipping_domestic.Prepared") -> str:
     qty = fields.get("goods_qty")
     lines.append(f"• 품명: {goods or shipping_domestic.DEFAULT_GOODS_NAME + ' (기본)'}")
     lines.append(f"• 수량: {qty if qty else str(shipping_domestic.DEFAULT_GOODS_QTY) + ' (기본)'}")
-    lines.append(f"• 박스: {shipping_domestic.DEFAULT_BOX_LABEL} (기본)")
+    sheets = shipping_domestic.label_count(fields)
+    if sheets > 1:
+        lines.append(f"• 박스: {shipping_domestic.DEFAULT_BOX_LABEL} {sheets}개 → 송장 {sheets}장")
+    else:
+        lines.append(f"• 박스: {shipping_domestic.DEFAULT_BOX_LABEL} (기본)")
     if fields.get("notes"):
         lines.append(f"• {FIELD_LABELS['notes']}: {fields['notes']}")
     return "\n".join(lines)
@@ -296,25 +302,40 @@ def render_domestic_status(
 
 
 def render_domestic_done(fields: Dict[str, Any], result: "shipping_domestic.SubmitResult") -> str:
+    count = len(result.shipment_ids) or 1
+    trackings = [item for item in result.tracking_nos if item] or ([result.tracking_no] if result.tracking_no else [])
     lines = []
     if result.duplicate:
         lines.append("방금 같은 내용으로 접수된 건이 있어서 다시 접수하지 않았어요. 그 송장을 알려 드릴게요.")
+    elif result.partial:
+        lines.append(
+            f"송장 {result.requested}장 중 {count}장만 접수됐어요. 나머지 {result.requested - count}장은 접수되지 않았어요."
+        )
     else:
-        lines.append("택배 접수를 마쳤어요.")
+        lines.append("택배 접수를 마쳤어요." if count == 1 else f"택배 접수를 마쳤어요. (송장 {count}장)")
     lines.append(f"• 받는 분: {fields.get('recipient_name', '')}")
-    if result.tracking_no:
-        lines.append(f"• 송장번호: {result.tracking_no}")
+    if len(trackings) == 1:
+        lines.append(f"• 송장번호: {trackings[0]}")
+    elif trackings:
+        lines.append("• 송장번호:")
+        lines.extend(f"  {index}. {number}" for index, number in enumerate(trackings, start=1))
     price = _won(result.price)
     if price:
-        lines.append(f"• 요금: {price}")
-    lines.append("\n송장 출력은 여기서 하세요.")
+        lines.append(f"• 요금: {price}" if count == 1 else f"• 요금: 송장 1장당 {price}")
+    lines.append("\n송장 출력은 여기서 하세요." if count == 1 else f"\n송장 {count}장을 한 번에 출력하는 링크예요.")
     lines.append(result.print_url)
     if result.print_url_signed:
+        scope = "이 송장 한 건만" if count == 1 else f"이번에 접수한 송장 {count}장만"
         lines.append(
-            f"(이 링크는 로그인 없이 열리고, {shipping_domestic.LABEL_LINK_HOURS}시간 안에 이 송장 한 건만 볼 수 있어요.)"
+            f"(이 링크는 로그인 없이 열리고, {shipping_domestic.LABEL_LINK_HOURS}시간 안에 {scope} 볼 수 있어요.)"
         )
     else:
         lines.append("(로그인이 필요한 링크예요.)")
+    if result.partial and not result.duplicate:
+        lines.append(
+            f"나머지 {result.requested - count}장은 접수목록에서 확인한 뒤 따로 접수해 주세요. "
+            "같은 내용을 다시 보내면 중복될 수 있어서 초안은 비웠어요."
+        )
     lines.append("\n접수 목록에는 '봇' 접수로 남았어요. 다른 택배는 '택배 접수할게'라고 보내 주세요.")
     return "\n".join(lines)
 

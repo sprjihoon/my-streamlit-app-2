@@ -40,6 +40,7 @@ DEFAULT_GOODS_NAME = "의류"
 DEFAULT_BOX_SIZE = "MICRO"
 DEFAULT_BOX_LABEL = "극소"
 DEFAULT_GOODS_QTY = 1
+MAX_LABELS = 20  # 봇에서 한 번에 접수할 수 있는 송장 수. 웹은 99장까지.
 UNKNOWN_ACTOR_NAME = "웍스 사용자"
 LABEL_LINK_HOURS = LABEL_GRANT_TTL_SECONDS // 3600
 
@@ -229,13 +230,27 @@ class SubmitResult:
     ok: bool
     shipment_id: int = 0
     tracking_no: str = ""
-    price: str = ""
+    shipment_ids: List[int] = field(default_factory=list)
+    tracking_nos: List[str] = field(default_factory=list)
+    requested: int = 1
+    # 요청한 송장 수보다 적게 접수된 경우. 이때는 같은 내용을 다시 접수하면 중복이 생기므로 초안을 비운다.
+    partial: bool = False
+    price: str = ""  # 송장 1장당 요금
     duplicate: bool = False
     message: str = ""
     # True면 우체국에는 접수됐을 수 있다. 같은 내용을 바로 다시 보내지 않게 안내한다.
     uncertain: bool = False
     print_url: str = ""
     print_url_signed: bool = False
+
+
+def label_count(fields: Dict[str, Any]) -> int:
+    """접수할 송장 장수(박스 수). 말하지 않으면 1장."""
+    try:
+        count = int(fields.get("box_quantity") or 1)
+    except (TypeError, ValueError):
+        count = 1
+    return max(1, min(count, MAX_LABELS))
 
 
 def build_request(fields: Dict[str, Any], vendor: Dict[str, Any]) -> DomesticSubmitRequest:
@@ -249,7 +264,7 @@ def build_request(fields: Dict[str, Any], vendor: Dict[str, Any]) -> DomesticSub
         goods_name=str(fields.get("goods_name") or "").strip() or DEFAULT_GOODS_NAME,
         goods_qty=int(fields.get("goods_qty") or DEFAULT_GOODS_QTY),
         box_size=DEFAULT_BOX_SIZE,
-        label_count=1,
+        label_count=label_count(fields),
         notes=str(fields.get("notes") or ""),
         confirm=True,
         test_mode=False,
@@ -260,15 +275,24 @@ def frontend_base() -> str:
     return (settings.FRONTEND_URL or "https://tillion.io.kr").rstrip("/")
 
 
-def print_link(shipment_id: int, works_user_id: str, actor_name: str) -> Tuple[str, bool]:
-    """송장 출력 화면 링크. 서명이 붙은 링크는 로그인 없이 이 송장 1건만 열린다."""
-    base = f"{frontend_base()}/domestic-print/{int(shipment_id)}"
+def print_link(shipment_ids: List[int], works_user_id: str, actor_name: str) -> Tuple[str, bool]:
+    """송장 출력 화면 링크. 서명이 붙은 링크는 로그인 없이 이번에 접수한 송장들만 열린다.
+
+    1장이면 단건 출력 화면, 여러 장이면 한 번에 출력하는 묶음 화면이다.
+    """
+    ids = [int(item) for item in shipment_ids]
+    if len(ids) == 1:
+        base = f"{frontend_base()}/domestic-print/{ids[0]}"
+        joiner = "?"
+    else:
+        base = f"{frontend_base()}/domestic-print/batch?ids={','.join(str(item) for item in ids)}"
+        joiner = "&"
     try:
-        grant = issue_label_grant(shipment_id, works_user_id, actor_name)
-    except RuntimeError:
+        grant = issue_label_grant(ids, works_user_id, actor_name)
+    except (RuntimeError, ValueError):
         logger.warning("송장 링크 서명을 만들지 못해 로그인이 필요한 링크를 보냅니다.")
         return base, False
-    return f"{base}?g={grant}", True
+    return f"{base}{joiner}g={grant}", True
 
 
 def submit(fields: Dict[str, Any], *, works_user_id: str, actor_name: str) -> SubmitResult:
@@ -307,12 +331,17 @@ def submit(fields: Dict[str, Any], *, works_user_id: str, actor_name: str) -> Su
         # 위에서 연결을 확인했으므로 일어나면 안 되는 경우. 실접수처럼 안내하지 않는다.
         return SubmitResult(ok=False, message="테스트로만 저장돼 실접수가 되지 않았어요. 관리자에게 알려 주세요.")
 
-    shipment_id = int(created["id"])
-    url, signed = print_link(shipment_id, works_user_id, name)
+    ids = [int(item) for item in (created.get("ids") or [created["id"]])]
+    trackings = [str(item or "") for item in (created.get("tracking_nos") or [created.get("tracking_no")])]
+    url, signed = print_link(ids, works_user_id, name)
     return SubmitResult(
         ok=True,
-        shipment_id=shipment_id,
-        tracking_no=str(created.get("tracking_no") or ""),
+        shipment_id=ids[0],
+        tracking_no=trackings[0] if trackings else "",
+        shipment_ids=ids,
+        tracking_nos=trackings,
+        requested=request.label_count,
+        partial=bool(created.get("partial")),
         price=str(created.get("price") or ""),
         duplicate=bool(created.get("duplicate_guard")),
         print_url=url,

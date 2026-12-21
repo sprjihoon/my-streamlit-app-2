@@ -85,7 +85,7 @@ FIELD_KEYS = tuple(FIELD_LABELS)
 DOMAIN_FIELDS: Dict[str, Tuple[str, ...]] = {
     DOMAIN_DOMESTIC: (
         "vendor_name", "recipient_name", "recipient_phone", "zipcode",
-        "addr1", "addr2", "goods_name", "goods_qty", "notes",
+        "addr1", "addr2", "goods_name", "goods_qty", "box_quantity", "notes",
     ),
     DOMAIN_RETURN: (
         "recipient_name", "recipient_phone", "zipcode", "addr1", "addr2",
@@ -105,7 +105,7 @@ REQUIRED_FIELDS: Dict[str, Tuple[str, ...]] = {
 FIELD_ORDER: Dict[str, Tuple[str, ...]] = {
     DOMAIN_DOMESTIC: (
         "vendor_name", "recipient_name", "recipient_phone", "zipcode",
-        "addr1", "addr2", "goods_name", "goods_qty", "notes",
+        "addr1", "addr2", "goods_name", "goods_qty", "box_quantity", "notes",
     ),
     DOMAIN_RETURN: (
         "pickup_date", "recipient_name", "recipient_phone", "zipcode",
@@ -142,6 +142,7 @@ SYSTEM_PROMPT = """너는 물류센터 배송봇의 자연어 해석기다. DB�
 - 어느 업무인지 알 수 없으면 action=clarify, domain=none으로 하고 clarification에 짧은 되묻기 한 문장을 쓴다.
 - 업무와 무관한 말은 action=unknown, domain=none.
 - 국내출고에서 상품(goods_name)·수량(goods_qty)·업체(vendor_name)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 말하지 않았으면 null이다(기본값은 서버가 정한다).
+- 국내출고에서 박스·상자·송장이 몇 개(장)라는 말은 box_quantity, 상품 자체의 개수는 goods_qty다. 박스/송장이라는 말 없이 "3개"라고만 하면 goods_qty로 본다. 한 번에 한 명의 받는 사람만 다룬다.
 - recipient_phone은 숫자와 하이픈만, goods_qty·box_quantity는 정수, weight_g는 그램 정수(1.5kg=1500).
 - pickup_date는 today를 기준으로 YYYY-MM-DD로 바꾼다. 내일·모레·다음 주 월요일 같은 상대 날짜도 바꾼다.
 - country는 사용자가 쓴 나라 이름 그대로 쓴다.
@@ -380,7 +381,7 @@ _LABELS = {
     "goods_name": ("품명", "상품", "상품명", "물품", "내용물", "제품"),
     "goods_qty": ("수량", "개수"),
     "pickup_date": ("회수일", "수거일", "방문일", "날짜"),
-    "box_quantity": ("박스", "박스수", "박스수량"),
+    "box_quantity": ("박스", "박스수", "박스수량", "송장", "송장수", "송장갯수"),
     "country": ("국가", "나라", "목적지"),
     "weight_g": ("무게", "중량"),
     "notes": ("메모", "비고", "요청사항"),

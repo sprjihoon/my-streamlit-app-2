@@ -21,10 +21,15 @@ export default function DomesticBatchPrintPage() {
   const [pdfUrl, setPdfUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [viaBotLink, setViaBotLink] = useState(false);
 
   useEffect(() => {
-    const token = localStorage.getItem('token') || '';
-    const ids = new URLSearchParams(window.location.search).get('ids') || '';
+    const params = new URLSearchParams(window.location.search);
+    // 봇이 보낸 링크(?g=)는 로그인 없이 그 링크에 담긴 송장만 연다.
+    const grant = params.get('g') || '';
+    const token = grant || localStorage.getItem('token') || '';
+    setViaBotLink(Boolean(grant));
+    const ids = params.get('ids') || '';
     const shipmentIds = ids.split(',').map((part) => Number(part)).filter((id) => id > 0);
     if (!token || shipmentIds.length === 0) {
       setError(token ? '송장 번호가 없습니다.' : '로그인이 필요합니다.');
@@ -43,7 +48,7 @@ export default function DomesticBatchPrintPage() {
     return (
       <div style={{ padding: '2rem', textAlign: 'center' }}>
         <p style={{ color: '#b91c1c' }}>{error || '송장을 찾을 수 없습니다.'}</p>
-        <a href="/domestic-shipping-list">← 접수목록</a>
+        {!viaBotLink && <a href="/domestic-shipping-list">← 접수목록</a>}
       </div>
     );
   }
@@ -53,8 +58,8 @@ export default function DomesticBatchPrintPage() {
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
       <div style={{ background: '#111827', color: '#d1d5db', padding: '8px 16px', fontSize: 13 }}>
-        <a href="/domestic-shipping-list" style={{ color: '#d1d5db' }}>← 접수목록</a>
-        <span style={{ marginLeft: 12 }}>
+        {!viaBotLink && <a href="/domestic-shipping-list" style={{ color: '#d1d5db' }}>← 접수목록</a>}
+        <span style={{ marginLeft: viaBotLink ? 0 : 12 }}>
           {items.length}장 · {summary}
         </span>
       </div>
