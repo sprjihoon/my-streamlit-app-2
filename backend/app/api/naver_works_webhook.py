@@ -18,6 +18,7 @@ import pandas as pd
 from io import BytesIO
 
 from backend.app.services import get_naver_works_client, get_ai_parser
+from backend.app.services.naver_works import is_shipping_bot_id
 from backend.app.services.conversation_state import get_conversation_manager
 from backend.app.services.bot_mode import (
     MODE_IDLE,
@@ -512,6 +513,20 @@ async def naver_works_webhook(
 ):
     """네이버 웍스 Bot Webhook 엔드포인트"""
     body = await request.body()
+
+    # 같은 콜백 URL을 여러 봇이 쓴다. X-WORKS-BotId가 배송봇이면 배송봇 처리로 분리한다.
+    # 배송봇 본문에는 받는 분 연락처·주소가 있으므로 공개 debug-logs에는 본문을 남기지 않는다.
+    # 헤더가 없거나 다른 봇이면 아래 기존 작업일지봇 흐름이 그대로 실행된다.
+    if is_shipping_bot_id(request.headers.get("x-works-botid")):
+        from backend.app.services.shipping_bot import handle_shipping_webhook
+
+        add_debug_log("shipping_webhook_received", {"body_length": len(body)})
+        try:
+            shipping_payload = json.loads(body)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="Invalid JSON")
+        return await handle_shipping_webhook(shipping_payload, body, request.headers, background_tasks)
+
     add_debug_log("webhook_received", {"body_length": len(body)})
     
     try:
@@ -520,7 +535,7 @@ async def naver_works_webhook(
     except json.JSONDecodeError as e:
         add_debug_log("webhook_json_error", error=str(e))
         raise HTTPException(status_code=400, detail="Invalid JSON")
-    
+
     event_type = payload.get("type")
     
     # URL 검증

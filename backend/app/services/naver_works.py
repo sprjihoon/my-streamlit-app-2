@@ -25,11 +25,12 @@ class NaverWorksClient:
     AUTH_URL = "https://auth.worksmobile.com/oauth2/v2.0/token"
     API_BASE = "https://www.worksapis.com/v1.0"
     
-    def __init__(self):
-        # 환경 변수에서 설정 로드
+    def __init__(self, bot_id: Optional[str] = None, bot_secret: Optional[str] = None):
+        # 환경 변수에서 설정 로드. 인증 앱(client/service account)은 모든 봇이 공유하고
+        # bot_id·bot_secret만 봇마다 다르다.
         self.domain_id = os.getenv("NAVER_WORKS_DOMAIN_ID")
-        self.bot_id = os.getenv("NAVER_WORKS_BOT_ID")
-        self.bot_secret = os.getenv("NAVER_WORKS_BOT_SECRET")
+        self.bot_id = bot_id or os.getenv("NAVER_WORKS_BOT_ID")
+        self.bot_secret = bot_secret or os.getenv("NAVER_WORKS_BOT_SECRET")
         self.client_id = os.getenv("NAVER_WORKS_CLIENT_ID")
         self.client_secret = os.getenv("NAVER_WORKS_CLIENT_SECRET")
         self.service_account = os.getenv("NAVER_WORKS_SERVICE_ACCOUNT")
@@ -330,6 +331,9 @@ class NaverWorksClient:
         import hmac
         import hashlib
         import base64
+
+        if not self.bot_secret or not signature:
+            return False
         
         expected = base64.b64encode(
             hmac.new(
@@ -352,3 +356,39 @@ def get_naver_works_client() -> NaverWorksClient:
     if _client is None:
         _client = NaverWorksClient()
     return _client
+
+
+# ─────────────────────────────────────
+# 배송봇 (국내출고·회수·해외배송)
+# ─────────────────────────────────────
+# 작업일지봇과 같은 웹훅 주소를 쓰고 X-WORKS-BotId 헤더로 구분한다.
+# Bot ID는 비밀이 아니므로 기본값을 두고, 환경변수로 바꿀 수 있다.
+SHIPPING_BOT_ID_ENV = "NAVER_WORKS_SHIPPING_BOT_ID"
+SHIPPING_BOT_SECRET_ENV = "NAVER_WORKS_SHIPPING_BOT_SECRET"
+DEFAULT_SHIPPING_BOT_ID = "13877267"
+
+_shipping_client: Optional[NaverWorksClient] = None
+
+
+def shipping_bot_id() -> str:
+    return (os.getenv(SHIPPING_BOT_ID_ENV) or DEFAULT_SHIPPING_BOT_ID).strip()
+
+
+def is_shipping_bot_id(bot_id: Optional[str]) -> bool:
+    """웹훅 헤더의 Bot ID가 배송봇인지. 비어 있으면 기존 작업일지봇으로 본다."""
+    value = str(bot_id or "").strip()
+    return bool(value) and value == shipping_bot_id()
+
+
+def get_shipping_works_client() -> NaverWorksClient:
+    """배송봇 클라이언트 싱글톤. 작업일지봇 클라이언트와 토큰·Bot ID가 분리된다."""
+    global _shipping_client
+    if _shipping_client is None:
+        _shipping_client = NaverWorksClient(
+            bot_id=shipping_bot_id(),
+            bot_secret=(os.getenv(SHIPPING_BOT_SECRET_ENV) or "").strip() or None,
+        )
+        # 배송봇 Secret이 없으면 작업일지봇 Secret을 서명 검증에 쓰지 않는다.
+        if not (os.getenv(SHIPPING_BOT_SECRET_ENV) or "").strip():
+            _shipping_client.bot_secret = None
+    return _shipping_client
