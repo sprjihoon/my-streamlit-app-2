@@ -12,7 +12,7 @@ import traceback
 from datetime import datetime
 from typing import Optional, Dict, Any, List
 
-from fastapi import APIRouter, Request, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, Request, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 import pandas as pd
 from io import BytesIO
@@ -61,24 +61,86 @@ router = APIRouter(prefix="/naver-works", tags=["naver-works"])
 
 _debug_logs: List[Dict[str, Any]] = []
 MAX_DEBUG_LOGS = 50
+MAX_DEBUG_ERROR_CHARS = 300
+
+# 메시지 원문·봇 응답·첨부 정보는 로그에 남기지 않는다. 종류와 길이만 남겨 점검은 가능하게 둔다.
+_REDACT_TEXT_KEYS = frozenset((
+    "text", "reply", "message", "fileName", "file_name", "name",
+    "resourceUrl", "url", "fileId", "file_id", "resourceId",
+))
+# 사용자·방 ID는 같은 사람·방끼리만 묶어 볼 수 있도록 짧은 해시로 바꾼다.
+_PSEUDONYMIZE_KEYS = frozenset(("userId", "user_id", "channelId", "channel_id"))
+
+
+def _pseudonym(value: Any) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()[:8]
+    return f"#{digest}"
+
+
+def redact_debug_data(data: Any) -> Any:
+    """디버그 로그에 넣기 전에 원문을 가린다. 구조(키)와 길이는 남긴다."""
+    if isinstance(data, dict):
+        out: Dict[str, Any] = {}
+        for key, value in data.items():
+            if key in _REDACT_TEXT_KEYS and isinstance(value, (str, int, float)):
+                out[key] = f"<redacted len={len(str(value))}>"
+            elif key in _PSEUDONYMIZE_KEYS and value not in (None, ""):
+                out[key] = _pseudonym(value)
+            else:
+                out[key] = redact_debug_data(value)
+        return out
+    if isinstance(data, (list, tuple)):
+        return [redact_debug_data(item) for item in data]
+    return data
 
 
 def add_debug_log(event: str, data: Any = None, error: str = None):
-    """디버그 로그 추가"""
+    """디버그 로그 추가. 원문은 가려서 메모리와 표준 출력 로그에 같은 내용만 남긴다."""
+    safe_data = redact_debug_data(data)
+    safe_error = (str(error)[:MAX_DEBUG_ERROR_CHARS] if error else None)
     log_entry = {
         "timestamp": datetime.now().isoformat(),
         "event": event,
-        "data": data,
-        "error": error
+        "data": safe_data,
+        "error": safe_error
     }
     _debug_logs.append(log_entry)
     if len(_debug_logs) > MAX_DEBUG_LOGS:
         _debug_logs.pop(0)
     
-    if error:
-        logger.error(f"[{event}] {error}")
+    if safe_error:
+        logger.error(f"[{event}] {safe_error}")
     else:
-        logger.info(f"[{event}] {data}")
+        logger.info(f"[{event}] {safe_data}")
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 점검용 엔드포인트 접근 제어
+# ═══════════════════════════════════════════════════════════════════
+
+DEBUG_SECRET_ENV = "NAVER_WORKS_DEBUG_SECRET"
+DEBUG_SECRET_HEADER = "x-debug-secret"
+
+
+def require_debug_access(request: Request) -> None:
+    """점검용 엔드포인트는 Railway의 NAVER_WORKS_DEBUG_SECRET을 X-Debug-Secret 헤더로 보낸 요청만 연다.
+
+    비밀값이 설정되어 있지 않으면 엔드포인트가 없는 것처럼 404로 닫는다(fail closed).
+    """
+    import hmac
+
+    expected = (os.getenv(DEBUG_SECRET_ENV) or "").strip()
+    if not expected:
+        raise HTTPException(status_code=404, detail="Not Found")
+    provided = (request.headers.get(DEBUG_SECRET_HEADER) or "").strip()
+    if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+
+# openapi.json에도 나타나지 않게 하고, 모든 점검용 라우트에 같은 인증을 건다.
+_DEBUG_ROUTE = dict(include_in_schema=False, dependencies=[Depends(require_debug_access)])
 
 
 
@@ -614,7 +676,7 @@ class RepairBotTestBody(BaseModel):
     user_name: Optional[str] = "테스트"
 
 
-@router.post("/test-repair")
+@router.post("/test-repair", **_DEBUG_ROUTE)
 async def test_repair_flow(data: RepairBotTestBody):
     """로컬에서 수선 봇 텍스트/바코드 흐름을 확인한다."""
     from backend.app.services.repair_bot import (
@@ -660,7 +722,7 @@ async def webhook_health():
     }
 
 
-@router.get("/test")
+@router.get("/test", **_DEBUG_ROUTE)
 async def test_bot():
     """봇 설정 테스트"""
     try:
@@ -681,7 +743,7 @@ async def test_bot():
         }
 
 
-@router.get("/debug-logs")
+@router.get("/debug-logs", **_DEBUG_ROUTE)
 async def get_debug_logs():
     """디버그 로그 조회"""
     return {
@@ -690,7 +752,7 @@ async def get_debug_logs():
     }
 
 
-@router.delete("/debug-logs")
+@router.delete("/debug-logs", **_DEBUG_ROUTE)
 async def clear_debug_logs():
     """디버그 로그 초기화"""
     global _debug_logs
@@ -698,7 +760,7 @@ async def clear_debug_logs():
     return {"status": "cleared"}
 
 
-@router.post("/test-send")
+@router.post("/test-send", **_DEBUG_ROUTE)
 async def test_send_message(channel_id: str, message: str = "테스트 메시지입니다"):
     """테스트 메시지 전송"""
     try:
@@ -709,7 +771,7 @@ async def test_send_message(channel_id: str, message: str = "테스트 메시지
         return {"status": "error", "error": str(e)}
 
 
-@router.get("/test-token")
+@router.get("/test-token", **_DEBUG_ROUTE)
 async def test_token():
     """액세스 토큰 발급 테스트"""
     try:
