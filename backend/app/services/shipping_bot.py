@@ -275,6 +275,8 @@ def render_domestic_status(
         parts.append("우편번호는 주소에 적힌 번호를 썼어요. 맞는지 확인해 주세요.")
     elif prepared.zip_source == "history":
         parts.append("우편번호는 같은 주소로 접수했던 기록에서 가져왔어요. 맞는지 확인해 주세요.")
+    elif prepared.zip_source == "kakao":
+        parts.append("우편번호는 카카오 주소 검색으로 찾았어요. 맞는지 확인해 주세요.")
     parts.extend(prepared.notices)
     missing = domestic_missing(prepared)
     if missing:

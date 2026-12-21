@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
 from fastapi import HTTPException
 
 from backend.app.api.domestic_shipping import (
@@ -31,6 +33,8 @@ from backend.app.services.epost.fields import extract_zip_from_address, normaliz
 from logic.db import get_connection
 
 logger = logging.getLogger(__name__)
+# httpx는 INFO에서 요청 URL 전체를 남긴다. 카카오 주소 조회 URL에는 받는 분 주소가 들어 있으므로 끈다.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 DEFAULT_GOODS_NAME = "의류"
 DEFAULT_BOX_SIZE = "MICRO"
@@ -48,7 +52,7 @@ class Prepared:
     missing: List[str] = field(default_factory=list)
     notices: List[str] = field(default_factory=list)
     vendor: Optional[Dict[str, Any]] = None
-    zip_source: str = ""  # "" | "address" | "history"
+    zip_source: str = ""  # "" | "address" | "history" | "kakao"
 
     @property
     def complete(self) -> bool:
@@ -116,6 +120,45 @@ def zip_from_history(addr1: str) -> str:
     return str(row[0]) if row and re.fullmatch(r"\d{5}", str(row[0] or "")) else ""
 
 
+KAKAO_KEY_ENV = "KAKAO_REST_API_KEY"
+KAKAO_ADDRESS_URL = "https://dapi.kakao.com/v2/local/search/address.json"
+KAKAO_TIMEOUT_SEC = 3.0
+
+
+def kakao_zip(addr1: str) -> str:
+    """카카오 로컬 주소 검색으로 우편번호(5자리)를 찾는다.
+
+    키가 없거나, 실패하거나, 결과가 하나로 정해지지 않으면 빈 값을 돌려주고 호출자가 사용자에게 묻는다.
+    카카오에는 주소 문장만 보낸다. 받는 분 이름·연락처는 보내지 않고, 키와 주소는 로그에 남기지 않는다.
+    """
+    key = (os.getenv(KAKAO_KEY_ENV) or "").strip()
+    query = re.sub(r"\s+", " ", str(addr1 or "")).strip()[:200]
+    if not key or len(query) < 4:
+        return ""
+    try:
+        with httpx.Client(timeout=KAKAO_TIMEOUT_SEC) as client:
+            response = client.get(
+                KAKAO_ADDRESS_URL,
+                params={"query": query},
+                headers={"Authorization": f"KakaoAK {key}"},
+            )
+        if response.status_code != 200:
+            logger.warning("kakao address lookup rejected: status=%s", response.status_code)
+            return ""
+        documents = (response.json() or {}).get("documents") or []
+    except Exception as exc:
+        logger.warning("kakao address lookup failed: %s", type(exc).__name__)
+        return ""
+    zones = {
+        str((doc.get("road_address") or {}).get("zone_no") or "")
+        for doc in documents
+        if isinstance(doc, dict)
+    }
+    zones = {zone for zone in zones if re.fullmatch(r"\d{5}", zone)}
+    # 같은 주소 문장이 서로 다른 우편번호로 나오면 추측하지 않고 사용자에게 묻는다.
+    return next(iter(zones)) if len(zones) == 1 else ""
+
+
 def _strip_zip(addr: str, zipcode: str) -> str:
     cleaned = re.sub(rf"[\[\(]?\b{zipcode}\b[\]\)]?", " ", addr, count=1)
     return re.sub(r"\s+", " ", cleaned).strip()
@@ -144,6 +187,11 @@ def prepare(fields: Dict[str, Any]) -> Prepared:
             if history:
                 data["zipcode"] = history
                 prepared.zip_source = "history"
+            else:
+                looked_up = kakao_zip(addr1)
+                if looked_up:
+                    data["zipcode"] = looked_up
+                    prepared.zip_source = "kakao"
 
     vendors = list_vendors()
     requested = str(data.get("vendor_name") or "").strip()

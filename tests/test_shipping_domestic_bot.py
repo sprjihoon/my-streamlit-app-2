@@ -317,6 +317,113 @@ def test_missing_zip_is_asked_for_and_then_accepted(isolated_runtime, epost):
     assert "접수할까요" in reply and _draft()["confirm"] is True
 
 
+KAKAO_KEY = "kakao-test-key-123"
+NO_ZIP_FIELDS = f"받는분: 홍길동\n연락처: {PHONE}\n주소: 경기도 성남시 분당구 판교로 1"
+
+
+def _kakao(monkeypatch, handler):
+    """카카오 호출을 가짜 서버로 바꾼다. 요청은 handler가 받는다."""
+    import types
+
+    import httpx
+
+    real = httpx.Client
+    fake_httpx = types.SimpleNamespace(
+        Client=lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(shipping_domestic, "httpx", fake_httpx)
+    monkeypatch.setenv(shipping_domestic.KAKAO_KEY_ENV, KAKAO_KEY)
+
+
+def _docs(*zones):
+    return {"documents": [{"road_address": {"zone_no": z}} for z in zones]}
+
+
+def test_kakao_fills_the_zip_and_sends_only_the_address(isolated_runtime, epost, monkeypatch, caplog):
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=_docs("13487", "13487"))
+
+    _kakao(monkeypatch, handler)
+    say("택배 접수할게")
+    with caplog.at_level("DEBUG"):
+        reply = say(NO_ZIP_FIELDS)
+    assert _draft()["fields"]["zipcode"] == "13487"
+    assert "카카오 주소 검색으로 찾았어요" in reply and "접수할까요" in reply
+    assert _draft()["confirm"] is True
+
+    assert len(seen) == 1
+    request = seen[0]
+    assert request.headers["Authorization"] == f"KakaoAK {KAKAO_KEY}"
+    from urllib.parse import unquote_plus
+
+    sent = unquote_plus(str(request.url)) + request.content.decode("utf-8", "ignore")
+    assert "판교로" in sent
+    assert "홍길동" not in sent and "01012345678" not in sent and PHONE not in sent
+    assert KAKAO_KEY not in reply and KAKAO_KEY not in caplog.text
+    # 받는 분 주소가 서버 로그(httpx 요청 로그 포함)에 남지 않는다.
+    assert "판교" not in unquote_plus(caplog.text) and "EA%B2%BD" not in caplog.text
+
+    say("네")
+    assert epost[0]["recZip"] == "13487"
+
+
+@pytest.mark.parametrize("outcome", ["ambiguous", "forbidden", "timeout", "empty", "bad_zone", "garbage"])
+def test_kakao_problems_fall_back_to_asking_the_user(isolated_runtime, epost, monkeypatch, outcome):
+    import httpx
+
+    def handler(request):
+        if outcome == "ambiguous":
+            return httpx.Response(200, json=_docs("13487", "13488"))
+        if outcome == "forbidden":
+            return httpx.Response(403, json={"errorType": "AccessDeniedError"})
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        if outcome == "empty":
+            return httpx.Response(200, json={"documents": []})
+        if outcome == "bad_zone":
+            return httpx.Response(200, json=_docs("123"))
+        return httpx.Response(200, content=b"not json")
+
+    _kakao(monkeypatch, handler)
+    say("택배 접수할게")
+    reply = say(NO_ZIP_FIELDS)
+    assert "우편번호를 주소에서 찾지 못했어요" in reply
+    assert "zipcode" not in _draft()["fields"] and _draft()["confirm"] is False
+    assert say("네").count("우편번호를 주소에서 찾지 못했어요") == 1
+    assert epost == [] and _rows(isolated_runtime["db"]) == []
+
+
+def test_kakao_is_not_called_without_a_key_or_when_a_zip_is_already_known(isolated_runtime, epost, monkeypatch):
+    import httpx
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json=_docs("13487"))
+
+    _kakao(monkeypatch, handler)
+    monkeypatch.delenv(shipping_domestic.KAKAO_KEY_ENV)
+    say("택배 접수할게")
+    assert "우편번호를 주소에서 찾지 못했어요" in say(NO_ZIP_FIELDS)
+    assert calls == []
+
+    monkeypatch.setenv(shipping_domestic.KAKAO_KEY_ENV, KAKAO_KEY)
+    say("취소")
+    _ready()  # 주소 옆에 우편번호를 같이 보낸 경우
+    assert calls == []
+    say("네")  # 같은 주소로 접수한 기록이 생김
+    say("택배 접수할게", cid="room-2")
+    reply = say("받는분: 이영희\n연락처: 010-9999-8888\n주소: 서울시 강남구 테헤란로 152", cid="room-2")
+    assert "접수했던 기록에서 가져왔어요" in reply
+    assert calls == []
+
+
 def test_changing_the_address_drops_the_old_zip(isolated_runtime, epost):
     _ready()
     reply = say("주소: 경기도 성남시 분당구 판교로 1")
