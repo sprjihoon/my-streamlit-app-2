@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import BackgroundTasks, HTTPException
 
 from backend.app.config import settings
-from backend.app.services import shipping_domestic
+from backend.app.services import shipping_domestic, shipping_pickup
 from backend.app.services.conversation_state import get_conversation_manager
 from backend.app.services.naver_works import get_shipping_works_client
 from backend.app.services.shipping_nlu import (
@@ -30,6 +30,7 @@ from backend.app.services.shipping_nlu import (
     ACTION_CONFIRM,
     ACTION_CREATE,
     ACTION_HELP,
+    ACTION_LIST_SAVED,
     ACTION_PROVIDE,
     DOMAIN_DOMESTIC,
     DOMAIN_LABELS,
@@ -68,6 +69,9 @@ _CANCEL = frozenset(("취소", "그만", "처음부터", "초기화", "리셋", 
 _YES = frozenset(("확인", "네", "넵", "예", "응", "어", "맞아", "맞아요", "그래", "좋아", "ㅇㅇ", "ㅇ", "접수", "접수해줘", "접수해"))
 _NO = frozenset(("아니", "아니요", "아냐", "아니야", "ㄴㄴ", "노"))
 # 바꿔 둔 보내는 분을 업체 기본값으로 되돌린다. 값이 아닌 '비우기'는 GPT가 표현할 수 없어 코드가 처리한다.
+_NOTES_CLEAR = frozenset((
+    "메모삭제", "메모지워", "메모지워줘", "메모없음", "메모없애줘", "수거메모삭제", "수거메모지워줘", "수거메모없음",
+))
 _SENDER_RESET = frozenset((
     "보내는분기본", "보내는분기본값", "보내는분기본으로", "보내는분원래대로", "보내는분업체기본", "보내는분업체기본값",
     "보내는분초기화", "보내는분리셋", "보내는사람기본", "보내는사람기본값", "보내는사람원래대로",
@@ -81,6 +85,7 @@ REJECT_HINTS = {
     "pickup_date": f"회수일은 오늘부터 {PICKUP_MAX_DAYS}일 이내 날짜로 보내 주세요.",
     "goods_qty": "수량은 1~999 사이 숫자로 보내 주세요.",
     "box_quantity": "박스 수는 1~20 사이 숫자로 보내 주세요.",
+    "box_size": "박스 규격은 극소, 극소형, 소형, 중형, 대형, 특대형 중에서 골라 주세요.",
     "weight_g": "무게는 1g~30kg 사이로 보내 주세요. (예: 1.5kg)",
 }
 
@@ -170,8 +175,16 @@ _HELP_BODY = {
     DOMAIN_RETURN: (
         "[회수신청]\n"
         "'회수 신청할게'라고 말하고 아래처럼 보내 주세요.\n"
-        "회수일: 내일\n받는분: 홍길동\n연락처: 010-1234-5678\n주소: 대구시 동구 …\n품명: 반품 상품\n박스: 1\n"
-        f"회수일은 오늘부터 {PICKUP_MAX_DAYS}일 이내예요."
+        "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 대구시 동구 …\n상세주소: 3층\n"
+        "회수일: 내일\n품명: 반품 상품\n박스규격: 중형\n박스: 2\n메모: 오전 방문 부탁\n"
+        f"회수일·품명·박스규격·박스 수·메모는 말하지 않으면 다음 영업일, {shipping_pickup.DEFAULT_GOODS_NAME}, "
+        f"{shipping_pickup.DEFAULT_BOX_LABEL} 박스 1개로 접수해요. 회수일은 평일 기준 오늘 이후 {PICKUP_MAX_DAYS}일 이내예요.\n"
+        "박스규격은 극소, 극소형, 소형, 중형, 대형, 특대형 중에서 골라요. 박스 1개당 송장 1장이고, "
+        f"한 번에 {shipping_pickup.MAX_BOXES}장까지예요. 상세주소(동·호수, 층)는 꼭 필요해요.\n"
+        "웹에서 저장해 둔 주소지는 '본사에서 회수 신청할게'처럼 별칭으로 불러와요. '저장된 주소지 보여줘'라고 하면 목록을 알려 드려요. "
+        "(웹 계정과 웍스가 연결돼 있어야 해요.)\n"
+        "우편번호는 주소에서 찾아 보고, 못 찾으면 물어볼게요. 내용을 보여 드리면 '네'라고 보내 주세요. "
+        "수거 송장번호는 접수가 끝나면 바로 알려 드려요."
     ),
     DOMAIN_OVERSEAS: (
         "[해외배송]\n"
@@ -383,6 +396,145 @@ def render_domestic_failure(result: "shipping_domestic.SubmitResult") -> str:
     return f"{result.message}\n접수는 되지 않았어요. 고칠 내용을 보내 주시거나, 그대로 다시 하려면 '네'를 보내 주세요."
 
 
+def pickup_missing(prepared: "shipping_pickup.Prepared") -> List[str]:
+    keys = [*prepared.missing, *missing_fields(DOMAIN_RETURN, prepared.fields)]
+    return list(dict.fromkeys(keys))
+
+
+def render_pickup_summary(prepared: "shipping_pickup.Prepared") -> str:
+    fields = prepared.fields
+    lines = [f"[{DOMAIN_LABELS[DOMAIN_RETURN]}] 접수 내용"]
+    for key, label in (
+        ("recipient_name", "수거지 고객"),
+        ("recipient_phone", "연락처"),
+        ("zipcode", "우편번호"),
+        ("addr1", "주소"),
+        ("addr2", "상세주소"),
+    ):
+        if fields.get(key) not in (None, ""):
+            lines.append(f"• {label}: {fields[key]}")
+    if prepared.pickup_date:
+        lines.append(f"• 수거일: {prepared.pickup_date}" + (" (기본: 다음 영업일)" if prepared.date_defaulted else ""))
+    goods = str(fields.get("goods_name") or "").strip()
+    lines.append(f"• 품명: {goods or shipping_pickup.DEFAULT_GOODS_NAME + ' (기본)'}")
+    spec = shipping_pickup.box_spec(fields)
+    size_given = bool(fields.get("box_size"))
+    lines.append(
+        f"• 박스 규격: {spec['label']} ({spec['weight']}kg · {spec['volume']}cm)" + ("" if size_given else " (기본)")
+    )
+    boxes = shipping_pickup.box_count(fields)
+    lines.append(f"• 박스 수: {boxes}개 → 수거 송장 {boxes}장" if boxes > 1 else "• 박스 수: 1개 (기본)")
+    if fields.get("notes"):
+        lines.append(f"• 수거 메모: {fields['notes']}")
+    return "\n".join(lines)
+
+
+def render_pickup_status(
+    prepared: "shipping_pickup.Prepared",
+    rejected: List[str],
+    *,
+    notes: Optional[List[str]] = None,
+    switched: bool = False,
+) -> str:
+    parts: List[str] = []
+    if switched:
+        parts.append(f"진행 중이던 내용은 비우고 [{DOMAIN_LABELS[DOMAIN_RETURN]}] 접수를 새로 시작할게요.")
+    parts.extend(notes or [])
+    parts.append(render_pickup_summary(prepared))
+    if rejected:
+        hints = [REJECT_HINTS.get(key) or f"{FIELD_LABELS[key]} 값을 다시 확인해 주세요." for key in rejected]
+        parts.append("확인이 필요해요.\n" + "\n".join(f"- {hint}" for hint in hints))
+    zip_notes = {
+        "address": "우편번호는 주소에 적힌 번호를 썼어요. 맞는지 확인해 주세요.",
+        "history": "우편번호는 같은 주소로 접수했던 기록에서 가져왔어요. 맞는지 확인해 주세요.",
+        "kakao": "우편번호는 카카오 주소 검색으로 찾았어요. 맞는지 확인해 주세요.",
+    }
+    if prepared.zip_source in zip_notes:
+        parts.append(zip_notes[prepared.zip_source])
+    parts.extend(prepared.notices)
+    missing = pickup_missing(prepared)
+    if missing:
+        lines: List[str] = []
+        if "zipcode" in missing:
+            lines.append("우편번호를 주소에서 찾지 못했어요. 5자리 우편번호도 보내 주세요. (예: 우편번호: 06236)")
+        if "addr2" in missing:
+            lines.append("상세주소(동·호수, 층)를 알려 주세요. 우체국 수거에 꼭 필요해요. (예: 상세주소: 3층)")
+        if "pickup_date" in missing:
+            lines.append("수거일을 다시 알려 주세요. (예: 회수일: 내일)")
+        names = ", ".join(
+            FIELD_LABELS[key] for key in missing if key not in ("zipcode", "addr2", "pickup_date")
+        )
+        if names:
+            lines.append(f"아직 필요한 정보: {names}\n이어서 보내 주세요.")
+        parts.append("\n".join(lines))
+    elif prepared.complete:
+        parts.append(
+            "이 내용으로 우체국에 회수신청을 접수할까요?\n"
+            "맞으면 '네'라고 보내 주세요. 고칠 내용은 그대로 보내 주시면 바꿔요. '취소'라고 하면 그만둘게요."
+        )
+    return "\n\n".join(parts)
+
+
+def render_saved_list(lookup: "shipping_pickup.SavedLookup") -> str:
+    if lookup.status != "ok":
+        return lookup.message
+    items = lookup.fields.get("items") or []
+    lines = ["저장된 주소지예요."]
+    for item in items[: shipping_pickup.MAX_LISTED_LABELS]:
+        lines.append(f"• {item['label']}: {item['recipient_name']} / {item['addr1']} {item['addr2']}".rstrip())
+    if len(items) > shipping_pickup.MAX_LISTED_LABELS:
+        lines.append(f"… 외 {len(items) - shipping_pickup.MAX_LISTED_LABELS}개")
+    lines.append("\n별칭을 말하면 불러와요. 예: '본사에서 회수 신청할게'")
+    return "\n".join(lines)
+
+
+def render_pickup_done(fields: Dict[str, Any], result: "shipping_pickup.SubmitResult") -> str:
+    count = len(result.tracking_nos) or 1
+    lines = []
+    if result.duplicate:
+        lines.append(
+            "같은 수거일·연락처로 이미 접수된 회수신청이 있어서 새로 접수하지 않았어요. 기존 송장을 알려 드릴게요.\n"
+            "다른 건이라면 수거일이나 연락처를 바꿔서 다시 접수해 주세요."
+        )
+    elif result.partial:
+        lines.append(
+            f"송장 {result.requested}장 중 {count}장만 접수됐어요. 나머지 {result.requested - count}장은 접수되지 않았어요."
+        )
+    else:
+        lines.append("회수신청 접수를 마쳤어요." if count == 1 else f"회수신청 접수를 마쳤어요. (송장 {count}장)")
+    lines.append(f"• 수거지 고객: {fields.get('recipient_name', '')}")
+    if result.pickup_date:
+        lines.append(f"• 수거일: {result.pickup_date}")
+    if len(result.tracking_nos) == 1:
+        lines.append(f"• 수거 송장번호: {result.tracking_nos[0]}")
+    elif result.tracking_nos:
+        lines.append("• 수거 송장번호:")
+        lines.extend(f"  {index}. {number}" for index, number in enumerate(result.tracking_nos, start=1))
+    price = _won(result.price)
+    if price and price != "0원":
+        lines.append(f"• 요금: {price}" if count == 1 else f"• 요금: 송장 1장당 {price}")
+    lines.append("\n우체국이 수거일에 방문해서 가져가요. 상태 확인·취소는 접수목록에서 하세요.")
+    lines.append(shipping_pickup.web_link())
+    if result.partial and not result.duplicate:
+        lines.append(
+            f"나머지 {result.requested - count}장은 접수목록에서 확인한 뒤 따로 접수해 주세요. "
+            "같은 내용을 다시 보내면 중복될 수 있어서 초안은 비웠어요."
+        )
+    lines.append("\n접수목록에는 '봇' 접수로 남았어요. 다른 접수는 '회수 신청할게'처럼 보내 주세요.")
+    return "\n".join(lines)
+
+
+def render_pickup_failure(result: "shipping_pickup.SubmitResult") -> str:
+    if result.uncertain:
+        return (
+            f"{result.message}\n"
+            "같은 내용을 바로 다시 보내지 말고, 먼저 접수목록에서 방금 건이 있는지 확인해 주세요.\n"
+            f"{shipping_pickup.web_link()}\n"
+            "목록에 없으면 '네'를 다시 보내 주세요. 내용은 그대로 두었어요."
+        )
+    return f"{result.message}\n접수는 되지 않았어요. 고칠 내용을 보내 주시거나, 그대로 다시 하려면 '네'를 보내 주세요."
+
+
 def default_clarification() -> str:
     return "어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청, 해외배송 중에서 말씀해 주세요."
 
@@ -461,6 +613,45 @@ async def _domestic_progress(
     return render_domestic_status(prepared, rejected, switched=switched)
 
 
+async def _pickup_progress(
+    user_id: str,
+    scoped: str,
+    fields: Dict[str, Any],
+    rejected: List[str],
+    *,
+    notes: Optional[List[str]] = None,
+    switched: bool = False,
+) -> str:
+    """회수신청 초안을 우편번호·상세주소·수거일까지 정리해 저장하고, 모자라면 묻고, 다 모였으면 요약과 확인을 보여 준다."""
+    prepared = await asyncio.to_thread(shipping_pickup.prepare, fields)
+    missing = pickup_missing(prepared)
+    save_draft(
+        user_id, scoped, DOMAIN_RETURN, prepared.fields, "",
+        confirm=prepared.complete and not missing, missing=missing,
+    )
+    return render_pickup_status(prepared, rejected, notes=notes, switched=switched)
+
+
+async def _confirm_pickup(
+    user_id: str,
+    scoped: str,
+    draft: Dict[str, Any],
+    user_name: Optional[str],
+) -> str:
+    fields: Dict[str, Any] = dict(draft.get("fields") or {})
+    prepared = await asyncio.to_thread(shipping_pickup.prepare, fields)
+    if pickup_missing(prepared) or not prepared.complete or not draft.get("confirm"):
+        # 요약을 보여 준 적 없거나 모자란 상태에서는 접수하지 않는다. 내용을 다시 보여 주고 확인받는다.
+        return await _pickup_progress(user_id, scoped, prepared.fields, [])
+
+    actor = (user_name or "").strip() or await _lookup_user_name(user_id)
+    result = await asyncio.to_thread(shipping_pickup.submit, prepared.fields, actor_name=actor)
+    if not result.ok:
+        return render_pickup_failure(result)
+    clear_draft(user_id, scoped)
+    return render_pickup_done(prepared.fields, result)
+
+
 async def _confirm(
     user_id: str,
     scoped: str,
@@ -470,6 +661,8 @@ async def _confirm(
     """'네'를 받았을 때. 국내출고만 실제로 접수하고, 나머지는 웹 화면으로 안내한다."""
     domain = draft.get("domain", DOMAIN_NONE)
     fields: Dict[str, Any] = dict(draft.get("fields") or {})
+    if domain == DOMAIN_RETURN:
+        return await _confirm_pickup(user_id, scoped, draft, user_name)
     if domain != DOMAIN_DOMESTIC:
         return render_confirm_not_connected(domain, fields)
 
@@ -517,6 +710,11 @@ async def _decide_reply(
         clear_draft(user_id, scoped)
         return f"{DOMAIN_LABELS[draft_domain]} 접수를 취소했어요. 처음부터 다시 시작할 수 있어요."
 
+    if draft_domain in (DOMAIN_DOMESTIC, DOMAIN_RETURN) and compact in _NOTES_CLEAR:
+        kept = {key: value for key, value in draft_fields.items() if key != "notes"}
+        if draft_domain == DOMAIN_RETURN:
+            return await _pickup_progress(user_id, scoped, kept, [])
+        return await _domestic_progress(user_id, scoped, kept, [])
     if draft_domain == DOMAIN_DOMESTIC and compact in _SENDER_RESET:
         kept = {key: value for key, value in draft_fields.items() if key not in SENDER_FIELDS}
         return await _domestic_progress(user_id, scoped, kept, [])
@@ -552,22 +750,47 @@ async def _apply_intent(
             return await _confirm(user_id, scoped, draft, user_name)
         return default_clarification()
 
+    if action == ACTION_LIST_SAVED:
+        lookup = await asyncio.to_thread(shipping_pickup.list_saved, user_id)
+        return render_saved_list(lookup)
+
     if action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain in WORK_DOMAINS:
         switched = bool(draft_domain in WORK_DOMAINS and intent.domain != draft_domain)
         if action == ACTION_CREATE and draft_domain == intent.domain and not intent.fields:
             # 같은 업무를 다시 시작하자고 말한 경우: 진행 중인 초안을 이어서 보여 준다.
             if draft_domain == DOMAIN_DOMESTIC:
                 return await _domestic_progress(user_id, scoped, draft_fields, intent.rejected)
+            if draft_domain == DOMAIN_RETURN:
+                return await _pickup_progress(user_id, scoped, draft_fields, intent.rejected)
             return render_status(draft_domain, draft_fields, intent.rejected)
         base_fields: Dict[str, Any] = {} if (switched or draft_domain not in WORK_DOMAINS) else dict(draft_fields)
-        if intent.domain == DOMAIN_DOMESTIC and "addr1" in intent.fields and "zipcode" not in intent.fields:
+        if intent.domain in (DOMAIN_DOMESTIC, DOMAIN_RETURN) and "addr1" in intent.fields and "zipcode" not in intent.fields:
             # 주소를 고쳤는데 예전 우편번호가 남아 있으면 틀린 번호로 접수된다. 다시 찾게 비운다.
             base_fields.pop("zipcode", None)
         if intent.domain == DOMAIN_DOMESTIC and "sender_addr1" in intent.fields and "sender_zipcode" not in intent.fields:
             base_fields.pop("sender_zipcode", None)
-        merged = {**base_fields, **intent.fields}
+        explicit = dict(intent.fields)
+        saved_fields: Dict[str, Any] = {}
+        notes: List[str] = []
+        wanted_label = explicit.pop("saved_label", None)
+        if intent.domain == DOMAIN_RETURN and wanted_label:
+            lookup = await asyncio.to_thread(shipping_pickup.load_saved, user_id, str(wanted_label))
+            if lookup.status == "ok":
+                saved_fields = dict(lookup.fields)
+                if "addr1" in explicit:
+                    # 주소를 따로 말했다면 저장된 주소지의 우편번호·주소·상세주소와 섞지 않는다.
+                    for key in ("zipcode", "addr1", "addr2"):
+                        saved_fields.pop(key, None)
+                    notes.append(f"저장된 주소지 '{lookup.label}'의 이름·연락처만 불러왔어요. 주소는 말씀하신 대로 썼어요.")
+                else:
+                    notes.append(f"저장된 주소지 '{lookup.label}'를 불러왔어요.")
+            else:
+                notes.append(lookup.message)
+        merged = {**base_fields, **saved_fields, **explicit}
         if intent.domain == DOMAIN_DOMESTIC:
             return await _domestic_progress(user_id, scoped, merged, intent.rejected, switched=switched)
+        if intent.domain == DOMAIN_RETURN:
+            return await _pickup_progress(user_id, scoped, merged, intent.rejected, notes=notes, switched=switched)
         save_draft(user_id, scoped, intent.domain, merged, "")
         return render_status(intent.domain, merged, intent.rejected, switched=switched)
 

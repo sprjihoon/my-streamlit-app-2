@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -112,16 +113,22 @@ def zip_from_history(addr1: str) -> str:
     road = normalize_addr1(addr1)
     if not road:
         return ""
-    with get_connection() as con:
-        row = con.execute(
-            """
-            SELECT recipient_zip FROM domestic_shipments
-            WHERE recipient_addr1 = ? AND recipient_zip IS NOT NULL AND length(recipient_zip) = 5
-            ORDER BY id DESC LIMIT 1
-            """,
-            (road,),
-        ).fetchone()
-    return str(row[0]) if row and re.fullmatch(r"\d{5}", str(row[0] or "")) else ""
+    # 국내출고 기록과 회수신청 기록 모두에서 찾는다. 한쪽 테이블이 아직 없어도 다른 쪽 조회는 계속한다.
+    queries = (
+        "SELECT recipient_zip FROM domestic_shipments WHERE recipient_addr1 = ? "
+        "AND recipient_zip IS NOT NULL AND length(recipient_zip) = 5 ORDER BY id DESC LIMIT 1",
+        "SELECT zipcode FROM kpost_pickup_requests WHERE addr1 = ? "
+        "AND zipcode IS NOT NULL AND length(zipcode) = 5 AND is_test = 0 ORDER BY id DESC LIMIT 1",
+    )
+    for sql in queries:
+        try:
+            with get_connection() as con:
+                row = con.execute(sql, (road,)).fetchone()
+        except sqlite3.OperationalError:
+            continue
+        if row and re.fullmatch(r"\d{5}", str(row[0] or "")):
+            return str(row[0])
+    return ""
 
 
 KAKAO_KEY_ENV = "KAKAO_REST_API_KEY"

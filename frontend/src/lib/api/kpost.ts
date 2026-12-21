@@ -36,6 +36,8 @@ export interface KpostPickupItem {
   created_at: string;
   canceled_at: string | null;
   canceled_by: string | null;
+  /** 접수 경로. 'bot'이면 배송봇으로 접수한 건 */
+  source?: string;
 }
 
 export interface KpostPickupPreview {

@@ -42,6 +42,9 @@ from .common import KST, _get_user, _row_to_dict, ensure_pickup_tables
 from .router import router
 
 
+SOURCE_BOT = "bot"
+
+
 class PickupSubmitRequest(BaseModel):
     recipient_name: str
     recipient_phone: str
@@ -247,7 +250,7 @@ def list_pickups(
             SELECT id, vendor, order_no, recipient_name, recipient_phone, zipcode, addr1, addr2,
                    pickup_date, goods_name, box_size, box_quantity, notes, tracking_no, req_no, res_no, res_date,
                    price, post_office, treat_status, treat_status_name, status, is_test,
-                   created_by, created_at, canceled_at, canceled_by
+                   created_by, created_at, canceled_at, canceled_by, source
             FROM kpost_pickup_requests
             {where_clause}
             ORDER BY id DESC
@@ -321,9 +324,18 @@ def _do_one_insert(
 
 @router.post("")
 def create_pickup(req: PickupSubmitRequest, token: str):
+    user = _get_user(token)
+    return create_pickup_for(req, user_name=user["nickname"])
+
+
+def create_pickup_for(req: PickupSubmitRequest, *, user_name: str, source: str = "") -> dict[str, Any]:
+    """회수신청을 접수한다. 웹(로그인 사용자)과 배송봇이 같은 검증·중복 방지·저장을 쓰도록 분리했다.
+
+    source가 SOURCE_BOT이면 접수목록에서 봇으로 표시된다.
+    """
     import logging as _logging
     _log = _logging.getLogger("epost")
-    user = _get_user(token)
+    user = {"nickname": user_name}
     ensure_pickup_tables()
     if not req.confirm:
         raise HTTPException(status_code=400, detail="접수 확인이 필요합니다. 다시 시도해주세요.")
@@ -416,8 +428,8 @@ def create_pickup(req: PickupSubmitRequest, token: str):
                     pickup_date, goods_name, box_size, box_quantity, notes, tracking_no,
                     req_no, res_no, res_date, price, post_office,
                     treat_status, treat_status_name, status, is_test,
-                    insert_snapshot, created_by, created_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    insert_snapshot, created_by, created_at, source
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     "spring",
                     box_order_no,
@@ -444,6 +456,7 @@ def create_pickup(req: PickupSubmitRequest, token: str):
                     json.dumps(snapshot, ensure_ascii=False),
                     user["nickname"],
                     created_at,
+                    source,
                 ),
             )
             box_id = cur.lastrowid
@@ -460,7 +473,7 @@ def create_pickup(req: PickupSubmitRequest, token: str):
             target_id=str(c["id"]),
             target_name=c["tracking"] or c["order_no"],
             user_nickname=user["nickname"],
-            details=f"{validated['name']} / {pickup_iso}",
+            details=f"{validated['name']} / {pickup_iso}" + (" (배송봇 접수)" if source == SOURCE_BOT else ""),
         )
 
     all_tnos = [c["tracking"] for c in created]

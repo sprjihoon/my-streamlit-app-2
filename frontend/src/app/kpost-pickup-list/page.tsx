@@ -94,6 +94,19 @@ const STATUS_CHIP: Record<string, React.CSSProperties> = {
   '취소':      { background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' },
 };
 
+function BotBadge() {
+  return (
+    <span
+      className="badge"
+      title="배송봇으로 접수"
+      data-testid="bot-badge"
+      style={{ marginLeft: '0.4rem', background: '#e0e7ff', color: '#3730a3', textTransform: 'none', letterSpacing: 0 }}
+    >
+      봇
+    </span>
+  );
+}
+
 function StatusChip({ label }: { label: string }) {
   const style: React.CSSProperties = {
     display: 'inline-block',
@@ -543,6 +556,7 @@ export default function KpostPickupListPage() {
                           </td>
                           <td>
                             {item.created_by || '-'}
+                            {item.source === 'bot' ? <BotBadge /> : null}
                             <div className="text-muted" style={{ fontSize: '0.8rem' }}>{item.created_at?.replace('T', ' ').slice(0, 16)}</div>
                           </td>
                           <td>

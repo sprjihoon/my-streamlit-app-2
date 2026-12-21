@@ -58,6 +58,12 @@ def ensure_pickup_tables() -> None:
         except Exception:
             con.execute("ALTER TABLE kpost_pickup_requests ADD COLUMN box_quantity INTEGER NOT NULL DEFAULT 1")
 
+        # Migration: 접수 경로('bot' = 배송봇). 기존 행은 빈 값(웹)으로 남는다. 항상 마지막 열로 추가한다.
+        try:
+            con.execute("SELECT source FROM kpost_pickup_requests LIMIT 1")
+        except Exception:
+            con.execute("ALTER TABLE kpost_pickup_requests ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+
         # Migration: 숫자코드 treat_status → Korean text (1회성, 이미 변환된 행은 영향 없음)
         from backend.app.services.epost.fields import TREAT_STATUS_LABELS
         for code, label in TREAT_STATUS_LABELS.items():
@@ -147,6 +153,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         "created_at",
         "canceled_at",
         "canceled_by",
+        "source",
     ]
     data = dict(zip(keys, row))
     data["is_test"] = bool(data["is_test"])

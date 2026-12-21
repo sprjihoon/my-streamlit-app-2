@@ -96,7 +96,7 @@ def refresh_pickup_statuses(token: str):
             SELECT id, vendor, order_no, recipient_name, recipient_phone, zipcode, addr1, addr2,
                    pickup_date, goods_name, box_size, box_quantity, notes, tracking_no, req_no, res_no, res_date,
                    price, post_office, treat_status, treat_status_name, status, is_test,
-                   created_by, created_at, canceled_at, canceled_by
+                   created_by, created_at, canceled_at, canceled_by, source
             FROM kpost_pickup_requests
             WHERE status = 'requested' AND is_test = 0
               AND (treat_status IS NULL OR treat_status != '신청취소')
@@ -211,7 +211,7 @@ def get_pickup(pickup_id: int, token: str, refresh: bool = False):
             SELECT id, vendor, order_no, recipient_name, recipient_phone, zipcode, addr1, addr2,
                    pickup_date, goods_name, box_size, box_quantity, notes, tracking_no, req_no, res_no, res_date,
                    price, post_office, treat_status, treat_status_name, status, is_test,
-                   created_by, created_at, canceled_at, canceled_by
+                   created_by, created_at, canceled_at, canceled_by, source
             FROM kpost_pickup_requests WHERE id = ?
             """,
             (pickup_id,),

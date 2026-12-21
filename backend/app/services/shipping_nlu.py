@@ -46,6 +46,7 @@ ACTION_CONFIRM = "confirm"
 ACTION_CANCEL = "cancel"
 ACTION_CLARIFY = "clarify"
 ACTION_UNKNOWN = "unknown"
+ACTION_LIST_SAVED = "list_saved"  # 회수신청: 저장된 주소지 목록 보기(읽기 전용)
 ACTIONS = (
     ACTION_HELP,
     ACTION_CREATE,
@@ -54,6 +55,7 @@ ACTIONS = (
     ACTION_CANCEL,
     ACTION_CLARIFY,
     ACTION_UNKNOWN,
+    ACTION_LIST_SAVED,
 )
 HELP_TOPICS = ("all", DOMAIN_DOMESTIC, DOMAIN_RETURN, DOMAIN_OVERSEAS, "none")
 
@@ -75,6 +77,8 @@ FIELD_LABELS = {
     "goods_qty": "수량",
     "pickup_date": "회수일",
     "box_quantity": "박스 수",
+    "box_size": "박스 규격",
+    "saved_label": "저장된 주소지",
     "country": "국가",
     "weight_g": "무게(g)",
     "notes": "메모",
@@ -96,8 +100,8 @@ DOMAIN_FIELDS: Dict[str, Tuple[str, ...]] = {
         *SENDER_FIELDS,
     ),
     DOMAIN_RETURN: (
-        "recipient_name", "recipient_phone", "zipcode", "addr1", "addr2",
-        "pickup_date", "goods_name", "box_quantity", "notes",
+        "saved_label", "recipient_name", "recipient_phone", "zipcode", "addr1", "addr2",
+        "pickup_date", "goods_name", "box_size", "box_quantity", "notes",
     ),
     DOMAIN_OVERSEAS: (
         "country", "recipient_name", "recipient_phone", "zipcode",
@@ -107,7 +111,8 @@ DOMAIN_FIELDS: Dict[str, Tuple[str, ...]] = {
 REQUIRED_FIELDS: Dict[str, Tuple[str, ...]] = {
     # 국내출고: 품명·수량은 말하지 않으면 서버가 기본값(의류 1개, 극소 박스)을 쓴다. 우편번호는 서버가 주소에서 찾아 본다.
     DOMAIN_DOMESTIC: ("recipient_name", "recipient_phone", "addr1", "zipcode"),
-    DOMAIN_RETURN: ("recipient_name", "recipient_phone", "addr1", "pickup_date"),
+    # 회수신청: 회수일(다음 영업일 기본)·품명(의류)·박스(극소)는 말하지 않으면 서버가 기본값을 쓴다. 상세주소는 서버가 확인해 묻는다.
+    DOMAIN_RETURN: ("recipient_name", "recipient_phone", "addr1", "zipcode"),
     DOMAIN_OVERSEAS: ("country", "recipient_name", "addr1", "weight_g", "goods_name"),
 }
 FIELD_ORDER: Dict[str, Tuple[str, ...]] = {
@@ -117,8 +122,8 @@ FIELD_ORDER: Dict[str, Tuple[str, ...]] = {
         *SENDER_FIELDS,
     ),
     DOMAIN_RETURN: (
-        "pickup_date", "recipient_name", "recipient_phone", "zipcode",
-        "addr1", "addr2", "goods_name", "box_quantity", "notes",
+        "saved_label", "pickup_date", "recipient_name", "recipient_phone", "zipcode",
+        "addr1", "addr2", "goods_name", "box_size", "box_quantity", "notes",
     ),
     DOMAIN_OVERSEAS: (
         "country", "recipient_name", "recipient_phone", "zipcode",
@@ -135,6 +140,7 @@ TEXT_LIMITS = {
     "goods_name": 200,
     "country": 60,
     "notes": 300,
+    "saved_label": 50,
     "sender_name": 60,
     "sender_addr1": 200,
     "sender_addr2": 200,
@@ -154,6 +160,9 @@ SYSTEM_PROMPT = """너는 물류센터 배송봇의 자연어 해석기다. DB�
 - 어느 업무인지 알 수 없으면 action=clarify, domain=none으로 하고 clarification에 짧은 되묻기 한 문장을 쓴다.
 - 업무와 무관한 말은 action=unknown, domain=none.
 - 국내출고에서 상품(goods_name)·수량(goods_qty)·업체(vendor_name)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 말하지 않았으면 null이다(기본값은 서버가 정한다).
+- 회수신청에서도 상품(goods_name)·회수일(pickup_date)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 상세주소(동·호수, 층)는 addr2에 넣는다. 박스·상자·송장이 몇 개(장)라는 말은 box_quantity다.
+- 회수신청의 박스 규격은 box_size에 사용자가 쓴 말 그대로(예: 극소, 극소형, 소형, 중형, 대형, 특대형) 넣고, 말하지 않았으면 null이다. 수거 메모·요청사항은 notes다.
+- 회수신청에서 사용자가 미리 저장해 둔 주소지 별칭(예: 본사, 경기창고)으로 회수를 요청하면 별칭만 saved_label에 넣는다. 그 주소지의 이름·연락처·주소는 서버가 채우므로, 사용자가 말하지 않은 recipient_*·zipcode·addr1·addr2는 null이다. 저장된 주소지 목록을 보여 달라는 말은 action=list_saved, domain=return_pickup이다.
 - 국내출고에서 박스·상자·송장이 몇 개(장)라는 말은 box_quantity, 상품 자체의 개수는 goods_qty다. 박스/송장이라는 말 없이 "3개"라고만 하면 goods_qty로 본다. 한 번에 한 명의 받는 사람만 다룬다.
 - 국내출고에서 보내는 분(발송인)의 이름·연락처·우편번호·주소는 sender_name·sender_phone·sender_zipcode·sender_addr1·sender_addr2다. 사용자가 보내는 분을 바꾸겠다고 직접 말한 값만 넣고, 받는 분(recipient_*, zipcode, addr1, addr2)과 절대 섞지 않는다. 말하지 않았으면 null이다(기본은 업체에 저장된 보내는 분이다).
 - recipient_phone·sender_phone은 숫자와 하이픈만, goods_qty·box_quantity는 정수, weight_g는 그램 정수(1.5kg=1500).
@@ -271,6 +280,30 @@ def clean_int(value: Any, low: int, high: int) -> Optional[int]:
     return number if low <= number <= high else None
 
 
+# 회수신청 박스 규격. 화면의 이름이 헷갈리게도 "극소"는 MICRO(1kg), "극소형"은 DEFAULT(2kg)다.
+BOX_SIZE_ALIASES = {
+    "MICRO": ("극소", "micro", "마이크로", "1kg"),
+    "DEFAULT": ("극소형", "default", "2kg"),
+    "SMALL": ("소형", "소", "small", "5kg"),
+    "MEDIUM": ("중형", "중", "medium", "10kg"),
+    "LARGE": ("대형", "대", "large", "20kg"),
+    "XL": ("특대형", "특대", "xl", "30kg"),
+}
+_BOX_SIZE_LOOKUP = {
+    re.sub(r"[\s_-]+", "", alias).lower(): code for code, aliases in BOX_SIZE_ALIASES.items() for alias in aliases
+}
+
+
+def normalize_box_size(value: Any) -> Optional[str]:
+    """사용자가 쓴 규격 이름을 규격 코드로. "박스"·"사이즈" 같은 꼬리는 무시하고, 모르는 말은 None."""
+    text = clean_text(value, 30)
+    if not text:
+        return None
+    compact = re.sub(r"[\s_-]+", "", text).lower()
+    compact = re.sub(r"(박스|사이즈|규격|크기)$", "", compact)
+    return _BOX_SIZE_LOOKUP.get(compact)
+
+
 def clean_pickup_date(value: Any) -> Optional[str]:
     text = clean_text(value, 20)
     if not text:
@@ -306,6 +339,8 @@ def clean_fields(domain: str, raw: Any) -> Tuple[Dict[str, Any], List[str]]:
             result = clean_int(value, 1, 999)
         elif key == "box_quantity":
             result = clean_int(value, 1, 20)
+        elif key == "box_size":
+            result = normalize_box_size(value)
         elif key == "weight_g":
             result = clean_int(value, 1, 30000)
         else:
@@ -395,6 +430,8 @@ _LABELS = {
     "goods_qty": ("수량", "개수"),
     "pickup_date": ("회수일", "수거일", "방문일", "날짜"),
     "box_quantity": ("박스", "박스수", "박스수량", "송장", "송장수", "송장갯수"),
+    "box_size": ("박스규격", "규격", "박스크기", "크기", "박스사이즈", "사이즈"),
+    "saved_label": ("저장주소", "저장된주소", "저장된주소지", "주소지", "별칭", "주소별칭"),
     "country": ("국가", "나라", "목적지"),
     "weight_g": ("무게", "중량"),
     "notes": ("메모", "비고", "요청사항"),
