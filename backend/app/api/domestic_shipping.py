@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
@@ -19,6 +24,7 @@ from pydantic import BaseModel
 from backend.app.api.kpost_pickup import _get_user
 from backend.app.api.kpost_pickup.tracking import _apply_tracking_info
 from backend.app.api.logs import add_log
+from backend.app.config import settings
 from backend.app.services.epost.client import (
     EpostError,
     cancel_order,
@@ -57,6 +63,9 @@ _DUP_WINDOW = timedelta(seconds=20)
 _REQ_TYPE = "1"
 _PAY_TYPE = "1"
 _CONT_CD = "025"
+
+# 접수 출처. 목록에서 접수자 옆에 표시한다. 웹 접수는 빈 값이다.
+SOURCE_BOT = "bot"
 
 
 class DomesticVendorRequest(BaseModel):
@@ -185,6 +194,9 @@ def ensure_domestic_tables() -> None:
             con.execute("ALTER TABLE domestic_shipments ADD COLUMN treat_status TEXT")
         if "treat_status_name" not in columns:
             con.execute("ALTER TABLE domestic_shipments ADD COLUMN treat_status_name TEXT")
+        # 컬럼 순서가 _shipment_dict의 keys 순서와 같아야 하므로 항상 마지막에 추가한다.
+        if "source" not in columns:
+            con.execute("ALTER TABLE domestic_shipments ADD COLUMN source TEXT NOT NULL DEFAULT ''")
         _seed_spring_vendor(con)
         con.commit()
 
@@ -414,11 +426,90 @@ def _shipment_dict(row: tuple) -> dict[str, Any]:
         "goods_name", "box_size", "weight", "volume", "notes",
         "order_no", "tracking_no", "req_no", "res_no", "res_date", "price", "post_office",
         "status", "is_test", "created_by", "created_at", "canceled_at", "canceled_by",
-        "v_tel_no", "goods_qty", "treat_status", "treat_status_name",
+        "v_tel_no", "goods_qty", "treat_status", "treat_status_name", "source",
     )
     item = dict(zip(keys, row))
     item["is_test"] = bool(item["is_test"])
+    item["source"] = item.get("source") or ""
     return item
+
+
+# ─────────────────────────────────────
+# 송장 링크 서명 (봇이 채팅으로 보내는 한 건짜리 출력 링크)
+# ─────────────────────────────────────
+
+LABEL_GRANT_TTL_SECONDS = 48 * 3600
+_LABEL_GRANT_KIND = "domestic-label"
+_INSECURE_SECRET_KEYS = frozenset(("", "change-this-in-production"))
+
+
+def _label_grant_key() -> bytes:
+    key = (settings.SECRET_KEY or "").strip()
+    if key in _INSECURE_SECRET_KEYS:
+        raise RuntimeError("SECRET_KEY가 기본값이라 송장 링크를 만들 수 없습니다.")
+    # 입고 링크 서명과 같은 키를 쓰므로, 용도 접두어로 서로의 서명이 통하지 않게 한다.
+    return hashlib.sha256(f"{_LABEL_GRANT_KIND}:{key}".encode("utf-8")).digest()
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def issue_label_grant(shipment_id: int, works_user_id: str, name: str, *, now: Optional[float] = None) -> str:
+    """접수 1건의 송장만 볼 수 있는 서명. 목록·취소·다른 접수에는 쓸 수 없고 시간이 지나면 만료된다."""
+    issued = int(now if now is not None else time.time())
+    payload = {
+        "k": _LABEL_GRANT_KIND,
+        "s": int(shipment_id),
+        "u": str(works_user_id or ""),
+        "n": str(name or "")[:40],
+        "e": issued + LABEL_GRANT_TTL_SECONDS,
+    }
+    raw = _b64(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    sig = hmac.new(_label_grant_key(), raw.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{raw}.{sig}"
+
+
+def _decode_label_grant(token: str) -> Optional[dict[str, Any]]:
+    """서명이 맞는 송장 링크면 내용을 돌려준다. 송장 링크 모양이 아니거나 서명이 틀리면 None."""
+    if not token or token.count(".") != 1:
+        return None
+    raw, sig = token.split(".")
+    if not raw or not sig:
+        return None
+    try:
+        expected = hmac.new(_label_grant_key(), raw.encode("ascii"), hashlib.sha256).hexdigest()
+    except (RuntimeError, UnicodeEncodeError):
+        return None
+    if not hmac.compare_digest(expected, sig):
+        return None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(raw + "=" * ((4 - len(raw) % 4) % 4)).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("k") != _LABEL_GRANT_KIND:
+        return None
+    return payload
+
+
+def _require_shipment_reader(token: str, shipment_id: int) -> dict[str, Any]:
+    """로그인 세션이거나, 이 접수 1건에 대한 유효한 송장 링크여야 한다."""
+    grant = _decode_label_grant(token)
+    if grant is None:
+        return _get_user(token)
+    if int(grant.get("s") or 0) != int(shipment_id):
+        raise HTTPException(status_code=403, detail="이 송장을 볼 수 없는 링크입니다.")
+    if int(grant.get("e") or 0) <= int(time.time()):
+        raise HTTPException(
+            status_code=410,
+            detail="송장 링크가 만료되었습니다. 로그인한 뒤 접수목록에서 출력해주세요.",
+        )
+    return {
+        "user_id": str(grant.get("u") or ""),
+        "nickname": str(grant.get("n") or "").strip()[:50] or "작업자",
+        "is_admin": False,
+        "via_bot_link": True,
+    }
 
 
 def _load_shipment(shipment_id: int) -> dict[str, Any]:
@@ -855,7 +946,7 @@ def domestic_labels(token: str, ids: str = "", format: str = "pdf"):
 
 @router.get("/{shipment_id}")
 def get_domestic(shipment_id: int, token: str):
-    _get_user(token)
+    _require_shipment_reader(token, shipment_id)
     ensure_domestic_tables()
     return _load_shipment(shipment_id)
 
@@ -868,6 +959,7 @@ def _store_shipment(
     live: bool,
     user_name: str,
     created_at: str,
+    source: str = "",
 ) -> int:
     saved = data["saved"]
     printed = data["printed"]
@@ -883,8 +975,8 @@ def _store_shipment(
                 goods_name, box_size, weight, volume, notes,
                 order_no, tracking_no, req_no, res_no, res_date, price, post_office,
                 status, is_test, created_by, created_at, v_tel_no, goods_qty,
-                treat_status, treat_status_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?, ?, '신청접수', '신청접수')
+                treat_status, treat_status_name, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?, ?, '신청접수', '신청접수', ?)
             """,
             (
                 data["vendor"]["id"], data["vendor"]["name"], data["vendor"]["office_ser"],
@@ -896,6 +988,7 @@ def _store_shipment(
                 order_no, result.get("regiNo") or "", result.get("reqNo") or "", result.get("resNo") or "",
                 result.get("resDate") or "", result.get("price") or "", result.get("regiPoNm") or "",
                 0 if live else 1, user_name, created_at, result.get("vTelNo") or "", data["goods_qty"],
+                source,
             ),
         )
         con.commit()
@@ -923,6 +1016,11 @@ def _created_payload(rows: list[tuple], *, requested: int, live: bool, data: dic
 @router.post("")
 def create_domestic(req: DomesticSubmitRequest, token: str):
     user = _get_user(token)
+    return create_domestic_for(req, user_name=user["nickname"])
+
+
+def create_domestic_for(req: DomesticSubmitRequest, *, user_name: str, source: str = "") -> dict[str, Any]:
+    """출고 접수. 웹과 배송봇이 같은 검증·중복 방지·우체국 호출·저장을 쓴다. source는 접수 출처(봇이면 'bot')."""
     ensure_domestic_tables()
     if not req.confirm:
         raise HTTPException(status_code=400, detail="접수 확인이 필요합니다. 다시 시도해주세요.")
@@ -941,7 +1039,7 @@ def create_domestic(req: DomesticSubmitRequest, token: str):
               AND created_at>=?
             ORDER BY id ASC
             """,
-            (user["nickname"], data["vendor"]["id"], data["recipient"]["phone"], recent),
+            (user_name, data["vendor"]["id"], data["recipient"]["phone"], recent),
         ).fetchall()
     if len(existing) >= requested:
         return _created_payload(existing[-requested:], requested=requested, live=not req.test_mode and has_epost_credentials(), data=data, duplicate=True)
@@ -953,7 +1051,9 @@ def create_domestic(req: DomesticSubmitRequest, token: str):
     for offset in range(remaining):
         index = len(existing) + offset + 1
         try:
-            created.append(_place_shipment(data, live=live, user_name=user["nickname"], created_at=now, index=index))
+            created.append(
+                _place_shipment(data, live=live, user_name=user_name, created_at=now, index=index, source=source)
+            )
         except EpostError as exc:
             if created or existing:
                 break
@@ -972,6 +1072,7 @@ def _place_shipment(
     user_name: str,
     created_at: str,
     index: int,
+    source: str = "",
 ) -> tuple:
     """출고 접수 1건. live가 아니면 외부 API를 호출하지 않는다."""
     order_no = truncate_utf8_bytes(
@@ -990,6 +1091,7 @@ def _place_shipment(
         live=live,
         user_name=user_name,
         created_at=created_at,
+        source=source,
     )
     add_log(
         action_type="국내출고접수",
@@ -997,6 +1099,7 @@ def _place_shipment(
         target_id=str(shipment_id),
         target_name=result.get("regiNo") or order_no,
         user_nickname=user_name,
+        details="배송봇 접수" if source == SOURCE_BOT else None,
     )
     return (shipment_id, result.get("regiNo") or "", order_no, result.get("price") or "")
 
@@ -1007,7 +1110,7 @@ def _label_pdf(item: dict[str, Any]) -> bytes:
 
 @router.get("/{shipment_id}/label")
 def domestic_label(shipment_id: int, token: str, format: str = "json"):
-    _get_user(token)
+    _require_shipment_reader(token, shipment_id)
     ensure_domestic_tables()
     item = _load_shipment(shipment_id)
     if format == "pdf":

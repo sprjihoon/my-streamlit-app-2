@@ -217,7 +217,10 @@ def test_start_and_help_gates_do_not_create_drafts():
     assert _draft() == {}
 
 
-def test_domestic_flow_collects_fields_and_points_to_web(isolated_runtime):
+def test_domestic_flow_collects_fields_and_waits_for_the_zip(isolated_runtime):
+    from backend.app.api.domestic_shipping import ensure_domestic_tables
+
+    ensure_domestic_tables()  # 기존 API가 하는 테이블 준비. 접수 행 수만 비교한다.
     before = _row_counts(isolated_runtime["db"])
     first = say("택배 접수할게")
     assert "택배접수" in first
@@ -225,14 +228,15 @@ def test_domestic_flow_collects_fields_and_points_to_web(isolated_runtime):
     assert _draft()["domain"] == shipping_nlu.DOMAIN_DOMESTIC
 
     second = say(f"받는분: 홍길동\n연락처: {PHONE}\n주소: 서울시 강남구 테헤란로 1\n품명: 티셔츠\n수량: 2")
-    assert "필수 정보가 모두 모였어요" in second
-    assert "/domestic-shipping" in second
+    assert "우편번호를 주소에서 찾지 못했어요" in second
     fields = _draft()["fields"]
     assert fields["recipient_phone"] == "01012345678"
     assert fields["goods_qty"] == 2
+    assert _draft()["confirm"] is False
 
+    # 모자란 상태에서 '네'는 접수가 아니라 다시 묻기다.
     third = say("네")
-    assert "접수는 되지 않았고" in third
+    assert "우편번호를 주소에서 찾지 못했어요" in third
     assert _draft()["domain"] == shipping_nlu.DOMAIN_DOMESTIC
     assert _row_counts(isolated_runtime["db"]) == before
 
@@ -446,8 +450,8 @@ def test_gpt_never_sees_draft_values(monkeypatch):
     say("품명은 티셔츠")
     sent = json.dumps(calls[0], ensure_ascii=False)
     payload = json.loads(calls[0][1]["content"])
-    assert payload["filled_fields"] == ["recipient_name", "recipient_phone", "addr1"]
-    assert payload["missing_fields"] == ["goods_name"]
+    assert {"recipient_name", "recipient_phone", "addr1"} <= set(payload["filled_fields"])
+    assert payload["missing_fields"] == ["zipcode"]
     assert payload["user_message"] == "품명은 티셔츠"
     assert "recent_turns" not in payload and "last_assistant_reply" not in payload
     for secret in ("01012345678", PHONE, "홍길동", "테헤란로"):

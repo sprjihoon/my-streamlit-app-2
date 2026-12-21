@@ -3,14 +3,17 @@
 작업일지봇과 같은 구조다.
   결정적 게이트(시작·도움말·취소·확인) → GPT 해석(strict JSON) → 서버 검증 → 상태 갱신 → 응답
 
-이번 단계는 접수 초안을 모으는 데까지다. 우체국 접수와 DB 쓰기는 하지 않는다.
-실접수는 확인 단계와 기존 접수 함수 adapter를 붙여 다음 단계에서 연결한다.
+국내출고는 실접수까지 연결돼 있다.
+  초안 완성 → 요약을 보여 주고 '네'를 기다림 → '네'를 받으면 기존 국내출고 접수 함수로 접수
+  → 접수 목록에 '봇' 접수로 저장 → 송장 출력 링크를 채팅으로 회신
+회수신청·해외배송은 아직 초안을 모으고 웹 화면으로 안내하는 데까지만 한다.
 
 상태는 ("ship:" + channel_id)로 분리해서 같은 사용자의 작업일지봇 대화와 섞이지 않는다.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -18,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import BackgroundTasks, HTTPException
 
 from backend.app.config import settings
+from backend.app.services import shipping_domestic
 from backend.app.services.conversation_state import get_conversation_manager
 from backend.app.services.naver_works import get_shipping_works_client
 from backend.app.services.shipping_nlu import (
@@ -93,15 +97,29 @@ def load_draft(user_id: str, scoped: str) -> Dict[str, Any]:
     pending = state.get("pending_data") or {}
     if pending.get("entry_type") != ENTRY_TYPE or pending.get("domain") not in WORK_DOMAINS:
         return {}
-    return {"domain": pending["domain"], "fields": dict(pending.get("fields") or {})}
+    return {
+        "domain": pending["domain"],
+        "fields": dict(pending.get("fields") or {}),
+        # 사용자가 요약을 보고 '네'를 보낼 수 있는 상태인가. 값이 바뀌면 다시 요약을 보여 주며 갱신된다.
+        "confirm": bool(pending.get("confirm")),
+    }
 
 
-def save_draft(user_id: str, scoped: str, domain: str, fields: Dict[str, Any], question: str = "") -> None:
+def save_draft(
+    user_id: str,
+    scoped: str,
+    domain: str,
+    fields: Dict[str, Any],
+    question: str = "",
+    *,
+    confirm: bool = False,
+    missing: Optional[List[str]] = None,
+) -> None:
     get_conversation_manager().set_state(
         user_id,
         scoped,
-        {"entry_type": ENTRY_TYPE, "domain": domain, "fields": fields},
-        missing_fields(domain, fields),
+        {"entry_type": ENTRY_TYPE, "domain": domain, "fields": fields, "confirm": confirm},
+        missing if missing is not None else missing_fields(domain, fields),
         question,
         expire_seconds=DRAFT_EXPIRE_SECONDS,
     )
@@ -130,8 +148,12 @@ _HELP_BODY = {
     DOMAIN_DOMESTIC: (
         "[택배접수 (국내출고)]\n"
         "'택배 접수할게'라고 말하고 아래처럼 보내 주세요.\n"
-        "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 서울시 강남구 …\n품명: 티셔츠\n수량: 2\n"
-        "말로 풀어 써도 돼요. 빠진 항목은 제가 물어볼게요."
+        "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 서울시 강남구 …\n"
+        "말로 풀어 써도 돼요. 빠진 항목은 제가 물어볼게요.\n"
+        f"품명·수량을 말하지 않으면 {shipping_domestic.DEFAULT_GOODS_NAME} {shipping_domestic.DEFAULT_GOODS_QTY}개, "
+        f"{shipping_domestic.DEFAULT_BOX_LABEL} 박스로 접수해요. "
+        "우편번호는 주소에서 찾아 보고, 못 찾으면 물어볼게요.\n"
+        "내용을 보여 드리면 '네'라고 보내 주세요. 접수가 끝나면 송장 출력 링크를 바로 보내 드려요."
     ),
     DOMAIN_RETURN: (
         "[회수신청]\n"
@@ -209,6 +231,103 @@ def render_confirm_not_connected(domain: str, fields: Dict[str, Any]) -> str:
     )
 
 
+def _won(price: str) -> str:
+    digits = re.sub(r"\D", "", price or "")
+    return f"{int(digits):,}원" if digits else ""
+
+
+def domestic_missing(prepared: "shipping_domestic.Prepared") -> List[str]:
+    return [*prepared.missing, *missing_fields(DOMAIN_DOMESTIC, prepared.fields)]
+
+
+def render_domestic_summary(prepared: "shipping_domestic.Prepared") -> str:
+    fields = prepared.fields
+    lines = [f"[{DOMAIN_LABELS[DOMAIN_DOMESTIC]}] 접수 내용"]
+    if prepared.vendor:
+        lines.append(f"• 업체: {prepared.vendor['name']}")
+    for key in ("recipient_name", "recipient_phone", "zipcode", "addr1", "addr2"):
+        if fields.get(key) not in (None, ""):
+            lines.append(f"• {FIELD_LABELS[key]}: {fields[key]}")
+    goods = str(fields.get("goods_name") or "").strip()
+    qty = fields.get("goods_qty")
+    lines.append(f"• 품명: {goods or shipping_domestic.DEFAULT_GOODS_NAME + ' (기본)'}")
+    lines.append(f"• 수량: {qty if qty else str(shipping_domestic.DEFAULT_GOODS_QTY) + ' (기본)'}")
+    lines.append(f"• 박스: {shipping_domestic.DEFAULT_BOX_LABEL} (기본)")
+    if fields.get("notes"):
+        lines.append(f"• {FIELD_LABELS['notes']}: {fields['notes']}")
+    return "\n".join(lines)
+
+
+def render_domestic_status(
+    prepared: "shipping_domestic.Prepared",
+    rejected: List[str],
+    *,
+    switched: bool = False,
+) -> str:
+    parts: List[str] = []
+    if switched:
+        parts.append(f"진행 중이던 내용은 비우고 [{DOMAIN_LABELS[DOMAIN_DOMESTIC]}] 접수를 새로 시작할게요.")
+    parts.append(render_domestic_summary(prepared))
+    if rejected:
+        hints = [REJECT_HINTS.get(key) or f"{FIELD_LABELS[key]} 값을 다시 확인해 주세요." for key in rejected]
+        parts.append("확인이 필요해요.\n" + "\n".join(f"- {hint}" for hint in hints))
+    if prepared.zip_source == "address":
+        parts.append("우편번호는 주소에 적힌 번호를 썼어요. 맞는지 확인해 주세요.")
+    elif prepared.zip_source == "history":
+        parts.append("우편번호는 같은 주소로 접수했던 기록에서 가져왔어요. 맞는지 확인해 주세요.")
+    parts.extend(prepared.notices)
+    missing = domestic_missing(prepared)
+    if missing:
+        names = ", ".join(FIELD_LABELS[key] for key in missing if key != "zipcode")
+        lines: List[str] = []
+        if "zipcode" in missing:
+            lines.append("우편번호를 주소에서 찾지 못했어요. 5자리 우편번호도 보내 주세요. (예: 우편번호: 06236)")
+        if names:
+            lines.append(f"아직 필요한 정보: {names}\n이어서 보내 주세요.")
+        parts.append("\n".join(lines))
+    elif prepared.complete:
+        parts.append(
+            "이 내용으로 우체국에 접수할까요?\n"
+            "맞으면 '네'라고 보내 주세요. 고칠 내용은 그대로 보내 주시면 바꿔요. '취소'라고 하면 그만둘게요."
+        )
+    return "\n\n".join(parts)
+
+
+def render_domestic_done(fields: Dict[str, Any], result: "shipping_domestic.SubmitResult") -> str:
+    lines = []
+    if result.duplicate:
+        lines.append("방금 같은 내용으로 접수된 건이 있어서 다시 접수하지 않았어요. 그 송장을 알려 드릴게요.")
+    else:
+        lines.append("택배 접수를 마쳤어요.")
+    lines.append(f"• 받는 분: {fields.get('recipient_name', '')}")
+    if result.tracking_no:
+        lines.append(f"• 송장번호: {result.tracking_no}")
+    price = _won(result.price)
+    if price:
+        lines.append(f"• 요금: {price}")
+    lines.append("\n송장 출력은 여기서 하세요.")
+    lines.append(result.print_url)
+    if result.print_url_signed:
+        lines.append(
+            f"(이 링크는 로그인 없이 열리고, {shipping_domestic.LABEL_LINK_HOURS}시간 안에 이 송장 한 건만 볼 수 있어요.)"
+        )
+    else:
+        lines.append("(로그인이 필요한 링크예요.)")
+    lines.append("\n접수 목록에는 '봇' 접수로 남았어요. 다른 택배는 '택배 접수할게'라고 보내 주세요.")
+    return "\n".join(lines)
+
+
+def render_domestic_failure(result: "shipping_domestic.SubmitResult") -> str:
+    if result.uncertain:
+        return (
+            f"{result.message}\n"
+            f"같은 내용을 바로 다시 보내지 말고, 먼저 접수목록에서 방금 건이 있는지 확인해 주세요.\n"
+            f"{shipping_domestic.frontend_base()}/domestic-shipping-list\n"
+            "목록에 없으면 '네'를 다시 보내 주세요. 내용은 그대로 두었어요."
+        )
+    return f"{result.message}\n접수는 되지 않았어요. 고칠 내용을 보내 주시거나, 그대로 다시 하려면 '네'를 보내 주세요."
+
+
 def default_clarification() -> str:
     return "어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청, 해외배송 중에서 말씀해 주세요."
 
@@ -230,7 +349,10 @@ async def handle_text(
     user_name: Optional[str] = None,
     event_id: Optional[str] = None,
 ) -> Optional[str]:
-    """텍스트 한 건을 처리하고 응답 문장을 돌려준다. 전송은 호출자가 한다. DB·우체국에는 쓰지 않는다."""
+    """텍스트 한 건을 처리하고 응답 문장을 돌려준다. 전송은 호출자가 한다.
+
+    DB·우체국에 쓰는 것은 국내출고 접수를 사용자가 '네'로 확인한 순간 하나뿐이다.
+    """
     text = (text or "").strip()
     if not text:
         return None
@@ -251,10 +373,65 @@ async def handle_text(
     # GPT에 보내지도, DB에 쌓지도 않는다. 중복 이벤트 방지용 응답만 남긴다.
     context = collect_context(text, draft_domain=draft_domain, fields=draft_fields)
 
-    reply = await _decide_reply(user_id, scoped, text, context, draft_domain, draft_fields)
+    reply = await _decide_reply(user_id, scoped, text, context, draft, user_name)
 
     mgr.remember_webhook_event(key, user_id, scoped, reply)
     return reply
+
+
+async def _lookup_user_name(user_id: str) -> str:
+    """접수자 이름. 웍스에서 못 가져오면 빈 값."""
+    try:
+        return str(await get_shipping_works_client().get_user_name(user_id) or "").strip()
+    except Exception:
+        logger.warning("shipping bot user name lookup failed")
+        return ""
+
+
+async def _domestic_progress(
+    user_id: str,
+    scoped: str,
+    fields: Dict[str, Any],
+    rejected: List[str],
+    *,
+    switched: bool = False,
+) -> str:
+    """국내출고 초안을 업체·우편번호까지 채워 저장하고, 모자라면 묻고, 다 모였으면 요약과 확인을 보여 준다."""
+    prepared = await asyncio.to_thread(shipping_domestic.prepare, fields)
+    missing = domestic_missing(prepared)
+    save_draft(
+        user_id, scoped, DOMAIN_DOMESTIC, prepared.fields, "",
+        confirm=prepared.complete and not missing, missing=missing,
+    )
+    return render_domestic_status(prepared, rejected, switched=switched)
+
+
+async def _confirm(
+    user_id: str,
+    scoped: str,
+    draft: Dict[str, Any],
+    user_name: Optional[str],
+) -> str:
+    """'네'를 받았을 때. 국내출고만 실제로 접수하고, 나머지는 웹 화면으로 안내한다."""
+    domain = draft.get("domain", DOMAIN_NONE)
+    fields: Dict[str, Any] = dict(draft.get("fields") or {})
+    if domain != DOMAIN_DOMESTIC:
+        return render_confirm_not_connected(domain, fields)
+
+    prepared = await asyncio.to_thread(shipping_domestic.prepare, fields)
+    missing = domestic_missing(prepared)
+    if missing or not prepared.complete or not draft.get("confirm"):
+        # 요약을 보여 준 적 없거나 모자란 상태에서는 접수하지 않는다. 내용을 다시 보여 주고 확인받는다.
+        return await _domestic_progress(user_id, scoped, prepared.fields, [])
+
+    actor = (user_name or "").strip() or await _lookup_user_name(user_id)
+    result = await asyncio.to_thread(
+        shipping_domestic.submit, prepared.fields, works_user_id=user_id, actor_name=actor,
+    )
+    if not result.ok:
+        return render_domestic_failure(result)
+    clear_draft(user_id, scoped)
+    return render_domestic_done(prepared.fields, result)
 
 
 async def _decide_reply(
@@ -262,9 +439,11 @@ async def _decide_reply(
     scoped: str,
     text: str,
     context: Dict[str, Any],
-    draft_domain: str,
-    draft_fields: Dict[str, Any],
+    draft: Dict[str, Any],
+    user_name: Optional[str] = None,
 ) -> str:
+    draft_domain = draft.get("domain", DOMAIN_NONE)
+    draft_fields: Dict[str, Any] = dict(draft.get("fields") or {})
     compact = _compact(text)
 
     # 1) 결정적 게이트: 결과가 명확한 명령은 GPT보다 먼저 코드가 처리한다.
@@ -278,25 +457,27 @@ async def _decide_reply(
             return f"{DOMAIN_LABELS[draft_domain]} 접수를 취소했어요. 처음부터 다시 시작할 수 있어요."
         return "취소할 접수가 없어요. " + greeting()
     if draft_domain in WORK_DOMAINS and compact in _YES:
-        return render_confirm_not_connected(draft_domain, draft_fields)
+        return await _confirm(user_id, scoped, draft, user_name)
     if draft_domain in WORK_DOMAINS and compact in _NO:
         clear_draft(user_id, scoped)
         return f"{DOMAIN_LABELS[draft_domain]} 접수를 취소했어요. 처음부터 다시 시작할 수 있어요."
 
     # 2) GPT 해석 (실패하면 결정적 fallback)
     intent = await interpret_or_fallback(text, context)
-    return _apply_intent(user_id, scoped, text, intent, draft_domain, draft_fields)
+    return await _apply_intent(user_id, scoped, text, intent, draft, user_name)
 
 
-def _apply_intent(
+async def _apply_intent(
     user_id: str,
     scoped: str,
     text: str,
     intent: ShippingIntent,
-    draft_domain: str,
-    draft_fields: Dict[str, Any],
+    draft: Dict[str, Any],
+    user_name: Optional[str] = None,
 ) -> str:
     action = intent.action
+    draft_domain = draft.get("domain", DOMAIN_NONE)
+    draft_fields: Dict[str, Any] = dict(draft.get("fields") or {})
 
     if action == ACTION_HELP:
         return render_help(intent.help_topic if intent.help_topic in (*WORK_DOMAINS, "all") else "all")
@@ -309,16 +490,23 @@ def _apply_intent(
 
     if action == ACTION_CONFIRM:
         if draft_domain in WORK_DOMAINS:
-            return render_confirm_not_connected(draft_domain, draft_fields)
+            return await _confirm(user_id, scoped, draft, user_name)
         return default_clarification()
 
     if action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain in WORK_DOMAINS:
         switched = bool(draft_domain in WORK_DOMAINS and intent.domain != draft_domain)
         if action == ACTION_CREATE and draft_domain == intent.domain and not intent.fields:
             # 같은 업무를 다시 시작하자고 말한 경우: 진행 중인 초안을 이어서 보여 준다.
+            if draft_domain == DOMAIN_DOMESTIC:
+                return await _domestic_progress(user_id, scoped, draft_fields, intent.rejected)
             return render_status(draft_domain, draft_fields, intent.rejected)
         base_fields: Dict[str, Any] = {} if (switched or draft_domain not in WORK_DOMAINS) else dict(draft_fields)
+        if intent.domain == DOMAIN_DOMESTIC and "addr1" in intent.fields and "zipcode" not in intent.fields:
+            # 주소를 고쳤는데 예전 우편번호가 남아 있으면 틀린 번호로 접수된다. 다시 찾게 비운다.
+            base_fields.pop("zipcode", None)
         merged = {**base_fields, **intent.fields}
+        if intent.domain == DOMAIN_DOMESTIC:
+            return await _domestic_progress(user_id, scoped, merged, intent.rejected, switched=switched)
         save_draft(user_id, scoped, intent.domain, merged, "")
         return render_status(intent.domain, merged, intent.rejected, switched=switched)
 

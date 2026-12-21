@@ -144,6 +144,8 @@ export default function DomesticShippingDetailPage() {
           <dd>{domesticStatusLabel(item)}</dd>
           <dt>접수일</dt>
           <dd>{(item.created_at || '').replace('T', ' ').slice(0, 16) || '-'}</dd>
+          <dt>접수자</dt>
+          <dd>{item.created_by || '-'}{item.source === 'bot' ? ' (봇)' : ''}</dd>
           <dt>상품</dt>
           <dd>{item.goods_name} {item.goods_qty || 1}개 · {item.box_size}</dd>
           {item.notes ? (<><dt>배송메시지</dt><dd>{item.notes}</dd></>) : null}

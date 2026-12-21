@@ -97,7 +97,8 @@ DOMAIN_FIELDS: Dict[str, Tuple[str, ...]] = {
     ),
 }
 REQUIRED_FIELDS: Dict[str, Tuple[str, ...]] = {
-    DOMAIN_DOMESTIC: ("recipient_name", "recipient_phone", "addr1", "goods_name"),
+    # 국내출고: 품명·수량은 말하지 않으면 서버가 기본값(의류 1개, 극소 박스)을 쓴다. 우편번호는 서버가 주소에서 찾아 본다.
+    DOMAIN_DOMESTIC: ("recipient_name", "recipient_phone", "addr1", "zipcode"),
     DOMAIN_RETURN: ("recipient_name", "recipient_phone", "addr1", "pickup_date"),
     DOMAIN_OVERSEAS: ("country", "recipient_name", "addr1", "weight_g", "goods_name"),
 }
@@ -140,6 +141,7 @@ SYSTEM_PROMPT = """너는 물류센터 배송봇의 자연어 해석기다. DB�
 - 사용법·기능을 물으면 action=help. help_topic은 all, domestic, return_pickup, overseas 중 하나.
 - 어느 업무인지 알 수 없으면 action=clarify, domain=none으로 하고 clarification에 짧은 되묻기 한 문장을 쓴다.
 - 업무와 무관한 말은 action=unknown, domain=none.
+- 국내출고에서 상품(goods_name)·수량(goods_qty)·업체(vendor_name)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 말하지 않았으면 null이다(기본값은 서버가 정한다).
 - recipient_phone은 숫자와 하이픈만, goods_qty·box_quantity는 정수, weight_g는 그램 정수(1.5kg=1500).
 - pickup_date는 today를 기준으로 YYYY-MM-DD로 바꾼다. 내일·모레·다음 주 월요일 같은 상대 날짜도 바꾼다.
 - country는 사용자가 쓴 나라 이름 그대로 쓴다.

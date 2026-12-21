@@ -1,0 +1,272 @@
+"""배송봇 국내출고 adapter.
+
+대화에서 모은 값을 기존 국내출고 접수 함수(domestic_shipping.create_domestic_for)에 넘긴다.
+검증·중복 방지·우체국 호출·저장은 웹 접수와 같은 코드를 쓰고, 여기서는 아래만 한다.
+  - 업체 확인 (등록된 업체 중 하나여야 한다)
+  - 우편번호 보완 (주소에 적힌 5자리, 같은 주소의 이전 접수 기록)
+  - 상품 기본값 (품명 '의류', 박스 '극소(MICRO)', 수량 1)
+  - 접수 결과와 송장 출력 링크 만들기
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+
+from backend.app.api.domestic_shipping import (
+    SOURCE_BOT,
+    LABEL_GRANT_TTL_SECONDS,
+    DomesticSubmitRequest,
+    create_domestic_for,
+    ensure_domestic_tables,
+    issue_label_grant,
+)
+from backend.app.config import settings
+from backend.app.services.epost.client import has_epost_credentials
+from backend.app.services.epost.fields import extract_zip_from_address, normalize_addr1
+from logic.db import get_connection
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_GOODS_NAME = "의류"
+DEFAULT_BOX_SIZE = "MICRO"
+DEFAULT_BOX_LABEL = "극소"
+DEFAULT_GOODS_QTY = 1
+UNKNOWN_ACTOR_NAME = "웍스 사용자"
+LABEL_LINK_HOURS = LABEL_GRANT_TTL_SECONDS // 3600
+
+
+@dataclass
+class Prepared:
+    """우편번호·업체를 채운 뒤의 초안."""
+
+    fields: Dict[str, Any]
+    missing: List[str] = field(default_factory=list)
+    notices: List[str] = field(default_factory=list)
+    vendor: Optional[Dict[str, Any]] = None
+    zip_source: str = ""  # "" | "address" | "history"
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing and self.vendor is not None
+
+
+# ─────────────────────────────────────
+# 업체
+# ─────────────────────────────────────
+
+
+def _key(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or "")).lower()
+
+
+def list_vendors() -> List[Dict[str, Any]]:
+    """공급지번호가 있어 접수할 수 있는 업체만."""
+    ensure_domestic_tables()
+    with get_connection() as con:
+        rows = con.execute(
+            "SELECT id, name, office_ser FROM domestic_vendors ORDER BY id ASC"
+        ).fetchall()
+    return [
+        {"id": int(row[0]), "name": str(row[1] or ""), "office_ser": str(row[2] or "")}
+        for row in rows
+        if str(row[2] or "").strip() and str(row[1] or "").strip()
+    ]
+
+
+def match_vendor(name: str, vendors: List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], str]:
+    """이름이 정확히 같은 업체, 없으면 하나만 포함되는 업체. 결과 상태: ok / none / ambiguous."""
+    wanted = _key(name)
+    if not wanted:
+        return None, "none"
+    exact = [v for v in vendors if _key(v["name"]) == wanted]
+    if len(exact) == 1:
+        return exact[0], "ok"
+    if len(exact) > 1:
+        return None, "ambiguous"
+    partial = [v for v in vendors if wanted in _key(v["name"]) or _key(v["name"]) in wanted]
+    if len(partial) == 1:
+        return partial[0], "ok"
+    return None, "ambiguous" if partial else "none"
+
+
+# ─────────────────────────────────────
+# 우편번호
+# ─────────────────────────────────────
+
+
+def zip_from_history(addr1: str) -> str:
+    """같은 도로명 주소로 접수한 적이 있으면 그때의 우편번호."""
+    road = normalize_addr1(addr1)
+    if not road:
+        return ""
+    with get_connection() as con:
+        row = con.execute(
+            """
+            SELECT recipient_zip FROM domestic_shipments
+            WHERE recipient_addr1 = ? AND recipient_zip IS NOT NULL AND length(recipient_zip) = 5
+            ORDER BY id DESC LIMIT 1
+            """,
+            (road,),
+        ).fetchone()
+    return str(row[0]) if row and re.fullmatch(r"\d{5}", str(row[0] or "")) else ""
+
+
+def _strip_zip(addr: str, zipcode: str) -> str:
+    cleaned = re.sub(rf"[\[\(]?\b{zipcode}\b[\]\)]?", " ", addr, count=1)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+# ─────────────────────────────────────
+# 초안 준비
+# ─────────────────────────────────────
+
+
+def prepare(fields: Dict[str, Any]) -> Prepared:
+    """우편번호와 업체를 채우고, 아직 모자란 것을 알려 준다. 접수 행은 만들지 않는다(테이블 준비는 기존 API와 같다)."""
+    ensure_domestic_tables()
+    data = dict(fields)
+    prepared = Prepared(fields=data)
+
+    addr1 = str(data.get("addr1") or "").strip()
+    if addr1 and not data.get("zipcode"):
+        found = extract_zip_from_address(addr1)
+        if found:
+            data["zipcode"] = found
+            data["addr1"] = _strip_zip(addr1, found) or addr1
+            prepared.zip_source = "address"
+        else:
+            history = zip_from_history(addr1)
+            if history:
+                data["zipcode"] = history
+                prepared.zip_source = "history"
+
+    vendors = list_vendors()
+    requested = str(data.get("vendor_name") or "").strip()
+    if not vendors:
+        prepared.notices.append("접수할 수 있는 출고 업체가 없어요. 웹의 '업체 등록'에서 먼저 등록해 주세요.")
+    elif requested:
+        vendor, state = match_vendor(requested, vendors)
+        if vendor:
+            prepared.vendor = vendor
+            data["vendor_name"] = vendor["name"]
+        else:
+            data.pop("vendor_name", None)
+            names = ", ".join(v["name"] for v in vendors)
+            why = "여러 업체와 겹쳐서 하나로 정하지 못했어요" if state == "ambiguous" else "등록된 업체에서 찾지 못했어요"
+            prepared.notices.append(f"'{requested}' 업체는 {why}. 등록된 업체: {names}")
+    elif len(vendors) == 1:
+        prepared.vendor = vendors[0]
+        data["vendor_name"] = vendors[0]["name"]
+    else:
+        names = ", ".join(v["name"] for v in vendors)
+        prepared.notices.append(f"어느 업체로 접수할지 알려 주세요. 등록된 업체: {names}")
+
+    if prepared.vendor is None and vendors:
+        prepared.missing.append("vendor_name")
+    return prepared
+
+
+# ─────────────────────────────────────
+# 접수
+# ─────────────────────────────────────
+
+
+@dataclass
+class SubmitResult:
+    ok: bool
+    shipment_id: int = 0
+    tracking_no: str = ""
+    price: str = ""
+    duplicate: bool = False
+    message: str = ""
+    # True면 우체국에는 접수됐을 수 있다. 같은 내용을 바로 다시 보내지 않게 안내한다.
+    uncertain: bool = False
+    print_url: str = ""
+    print_url_signed: bool = False
+
+
+def build_request(fields: Dict[str, Any], vendor: Dict[str, Any]) -> DomesticSubmitRequest:
+    return DomesticSubmitRequest(
+        vendor_id=int(vendor["id"]),
+        recipient_name=str(fields.get("recipient_name") or ""),
+        recipient_phone=str(fields.get("recipient_phone") or ""),
+        recipient_zip=str(fields.get("zipcode") or ""),
+        recipient_addr1=str(fields.get("addr1") or ""),
+        recipient_addr2=str(fields.get("addr2") or ""),
+        goods_name=str(fields.get("goods_name") or "").strip() or DEFAULT_GOODS_NAME,
+        goods_qty=int(fields.get("goods_qty") or DEFAULT_GOODS_QTY),
+        box_size=DEFAULT_BOX_SIZE,
+        label_count=1,
+        notes=str(fields.get("notes") or ""),
+        confirm=True,
+        test_mode=False,
+    )
+
+
+def frontend_base() -> str:
+    return (settings.FRONTEND_URL or "https://tillion.io.kr").rstrip("/")
+
+
+def print_link(shipment_id: int, works_user_id: str, actor_name: str) -> Tuple[str, bool]:
+    """송장 출력 화면 링크. 서명이 붙은 링크는 로그인 없이 이 송장 1건만 열린다."""
+    base = f"{frontend_base()}/domestic-print/{int(shipment_id)}"
+    try:
+        grant = issue_label_grant(shipment_id, works_user_id, actor_name)
+    except RuntimeError:
+        logger.warning("송장 링크 서명을 만들지 못해 로그인이 필요한 링크를 보냅니다.")
+        return base, False
+    return f"{base}?g={grant}", True
+
+
+def submit(fields: Dict[str, Any], *, works_user_id: str, actor_name: str) -> SubmitResult:
+    """확인이 끝난 초안을 접수한다. 동기 함수이므로 호출자는 스레드에서 실행한다."""
+    if not has_epost_credentials():
+        # 연결이 없으면 기존 함수가 '테스트 접수'로 저장하는데, 봇에서는 실접수처럼 보이면 안 된다.
+        return SubmitResult(ok=False, message="우체국 연결 설정이 없어 접수할 수 없어요. 관리자에게 알려 주세요.")
+
+    prepared = prepare(fields)
+    if not prepared.complete or prepared.vendor is None:
+        return SubmitResult(ok=False, message="접수에 필요한 정보가 아직 모자라요. 내용을 다시 확인해 주세요.")
+
+    request = build_request(prepared.fields, prepared.vendor)
+    name = (actor_name or "").strip() or UNKNOWN_ACTOR_NAME
+    try:
+        created = create_domestic_for(request, user_name=name, source=SOURCE_BOT)
+    except HTTPException as exc:
+        detail = str(exc.detail or "").strip()
+        if exc.status_code == 400:
+            return SubmitResult(ok=False, message=detail or "입력한 내용을 다시 확인해 주세요.")
+        logger.warning("shipping bot domestic submit failed: status=%s", exc.status_code)
+        return SubmitResult(
+            ok=False,
+            uncertain=True,
+            message="우체국 접수 중 문제가 생겼어요. 접수가 됐는지 확인되지 않았어요.",
+        )
+    except Exception:
+        logger.exception("shipping bot domestic submit error")
+        return SubmitResult(
+            ok=False,
+            uncertain=True,
+            message="접수 중 문제가 생겼어요. 접수가 됐는지 확인되지 않았어요.",
+        )
+
+    if created.get("is_test"):
+        # 위에서 연결을 확인했으므로 일어나면 안 되는 경우. 실접수처럼 안내하지 않는다.
+        return SubmitResult(ok=False, message="테스트로만 저장돼 실접수가 되지 않았어요. 관리자에게 알려 주세요.")
+
+    shipment_id = int(created["id"])
+    url, signed = print_link(shipment_id, works_user_id, name)
+    return SubmitResult(
+        ok=True,
+        shipment_id=shipment_id,
+        tracking_no=str(created.get("tracking_no") or ""),
+        price=str(created.get("price") or ""),
+        duplicate=bool(created.get("duplicate_guard")),
+        print_url=url,
+        print_url_signed=signed,
+    )

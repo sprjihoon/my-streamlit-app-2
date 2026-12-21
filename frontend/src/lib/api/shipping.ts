@@ -81,6 +81,8 @@ export interface DomesticShipment {
   treat_status?: string | null;
   treat_status_name?: string | null;
   created_by: string;
+  /** 접수 출처. 배송봇으로 접수하면 'bot', 웹 접수는 빈 값. */
+  source?: string;
   created_at: string;
   canceled_at?: string;
   canceled_by?: string;

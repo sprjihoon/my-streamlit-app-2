@@ -29,6 +29,19 @@ type Pending = { kind: 'cancel' | 'delete'; item: DomesticShipment } | null;
 
 const PAGE_SIZES = [10, 30, 50, 100];
 
+function BotBadge() {
+  return (
+    <span
+      className="badge"
+      title="배송봇으로 접수"
+      data-testid="bot-badge"
+      style={{ marginLeft: '0.4rem', background: '#e0e7ff', color: '#3730a3', textTransform: 'none', letterSpacing: 0 }}
+    >
+      봇
+    </span>
+  );
+}
+
 function pageMarks(totalPages: number, safePage: number): Array<number | '…'> {
   const pages = Array.from({ length: totalPages }, (_, index) => index + 1)
     .filter((page) => page === 1 || page === totalPages || Math.abs(page - safePage) <= 2);
@@ -282,7 +295,10 @@ export default function DomesticShippingListPage() {
                     <td><CopyButton value={item.tracking_no || ''} /></td>
                     <td>{item.price || '-'}</td>
                     <td>{domesticStatusLabel(item)}</td>
-                    <td>{item.created_by}</td>
+                    <td>
+                      {item.created_by}
+                      {item.source === 'bot' ? <BotBadge /> : null}
+                    </td>
                     <td onClick={(event) => event.stopPropagation()}>
                       <div className="domestic-row-actions">
                         <a className="btn btn-secondary" href={`/domestic-print/${item.id}`} target="_blank" rel="noreferrer">송장</a>
