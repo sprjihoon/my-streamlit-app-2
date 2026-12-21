@@ -209,6 +209,17 @@ def test_memo_can_be_cleared(isolated_runtime, epost):
     assert not epost[0].get("delivMsg")
 
 
+def test_fresh_start_does_not_ask_for_a_zip_before_any_address_and_shows_a_guide(isolated_runtime, epost):
+    reply = say("회수신청")
+    assert "우편번호를 주소에서 찾지 못했어요" not in reply
+    assert "아직 필요한 정보" in reply and "주소(상세주소 포함)" in reply
+    assert "이렇게 보내 주세요" in reply and "본사에서 회수 신청할게" in reply
+    assert "수거일: " in reply and "(기본" in reply  # 기본값은 그대로 보여 준다.
+    # 일부라도 보냈으면 안내문은 빠진다.
+    reply = say("받는분: 홍길동")
+    assert "이렇게 보내 주세요" not in reply
+
+
 def test_yes_without_a_shown_summary_never_places_an_order(isolated_runtime, epost):
     say("회수 신청할게")
     reply = say("네")

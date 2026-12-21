@@ -660,6 +660,14 @@ def _make_boxes(count, text_extra=None):
     return say("네")
 
 
+def test_fresh_start_does_not_ask_for_a_zip_before_any_address(isolated_runtime, epost):
+    reply = say("택배 접수할게")
+    assert "우편번호를 주소에서 찾지 못했어요" not in reply
+    assert "아직 필요한 정보" in reply
+    reply = say("받는분: 홍길동\n연락처: 010-1234-5678\n주소: 서울시 강남구 테헤란로 152")
+    assert "우편번호를 주소에서 찾지 못했어요" in reply  # 주소를 받은 뒤에는 그대로 묻는다.
+
+
 def test_box_count_is_not_confused_with_goods_qty(isolated_runtime, epost):
     reply = _ready(FIELDS + "\n박스: 3\n수량: 2")
     assert "송장 3장" in reply

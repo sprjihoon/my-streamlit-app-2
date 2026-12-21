@@ -328,7 +328,7 @@ def render_domestic_status(
     if missing:
         names = ", ".join(FIELD_LABELS[key] for key in missing if key not in ("zipcode", "sender_zipcode"))
         lines: List[str] = []
-        if "zipcode" in missing:
+        if "zipcode" in missing and prepared.fields.get("addr1"):
             lines.append("우편번호를 주소에서 찾지 못했어요. 5자리 우편번호도 보내 주세요. (예: 우편번호: 06236)")
         if "sender_zipcode" in missing:
             lines.append(
@@ -455,17 +455,28 @@ def render_pickup_status(
     missing = pickup_missing(prepared)
     if missing:
         lines: List[str] = []
-        if "zipcode" in missing:
+        if "zipcode" in missing and prepared.fields.get("addr1"):
             lines.append("우편번호를 주소에서 찾지 못했어요. 5자리 우편번호도 보내 주세요. (예: 우편번호: 06236)")
         if "addr2" in missing:
             lines.append("상세주소(동·호수, 층)를 알려 주세요. 우체국 수거에 꼭 필요해요. (예: 상세주소: 3층)")
         if "pickup_date" in missing:
             lines.append("수거일을 다시 알려 주세요. (예: 회수일: 내일)")
+        shown = {"addr1": "주소(상세주소 포함)", "recipient_name": "받는 분(수거지 고객)"}
         names = ", ".join(
-            FIELD_LABELS[key] for key in missing if key not in ("zipcode", "addr2", "pickup_date")
+            shown.get(key) or FIELD_LABELS[key]
+            for key in missing
+            if key not in ("zipcode", "addr2", "pickup_date")
         )
         if names:
             lines.append(f"아직 필요한 정보: {names}\n이어서 보내 주세요.")
+        if not any(prepared.fields.get(key) for key in ("recipient_name", "recipient_phone", "addr1")):
+            lines.append(
+                "이렇게 보내 주세요.\n"
+                "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 대구시 동구 …\n상세주소: 3층\n"
+                "(선택) 회수일 / 품명 / 박스규격 / 박스 / 메모\n"
+                "웹에 저장해 둔 주소지가 있으면 '본사에서 회수 신청할게'처럼 별칭만 말해도 돼요. "
+                "'저장된 주소지 보여줘'라고 하면 목록을 알려 드려요."
+            )
         parts.append("\n".join(lines))
     elif prepared.complete:
         parts.append(
