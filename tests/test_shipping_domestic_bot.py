@@ -830,3 +830,181 @@ def test_grant_limits(isolated_runtime, epost):
     with pytest.raises(ValueError):
         issue_label_grant(list(range(1, dom.LABEL_GRANT_MAX_IDS + 2)), UID, NAME)
     assert issue_label_grant(list(range(1, dom.LABEL_GRANT_MAX_IDS + 1)), UID, NAME)
+
+
+# ─────────────────────────────────────
+# 보내는 사람(송장 표시용) 수정
+# ─────────────────────────────────────
+
+NEW_SENDER = "보내는분: 김철수\n보내는분연락처: 010-9999-8888\n보내는분우편번호: 04524\n보내는분주소: 서울시 중구 세종대로 110\n보내는분상세주소: 3층"
+
+
+def _vendor(db_path):
+    with sqlite3.connect(db_path) as con:
+        con.row_factory = sqlite3.Row
+        return dict(con.execute("SELECT * FROM domestic_vendors ORDER BY id LIMIT 1").fetchone())
+
+
+def test_without_sender_changes_the_vendors_saved_sender_is_printed(isolated_runtime, epost):
+    reply = _ready()
+    assert "보내는 분: 업체 저장값 (기본)" in reply
+    say("네")
+    row, vendor = _rows(isolated_runtime["db"])[0], _vendor(isolated_runtime["db"])
+    assert row["print_sender_name"] == vendor["sender_name"] == row["api_sender_name"]
+    assert row["print_sender_phone"] == row["api_sender_phone"]
+    assert row["print_sender_addr1"] == row["api_sender_addr1"]
+
+
+def test_all_sender_fields_change_only_the_printed_sender(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n" + NEW_SENDER)
+    assert "보내는 분(송장 표시): 김철수" in reply
+    assert "보내는 분 연락처: 01099998888" in reply
+    assert "보내는 분 우편번호: 04524" in reply
+    assert "보내는 분 주소: 서울시 중구 세종대로 110" in reply
+    assert "보내는 분 상세주소: 3층" in reply
+    assert epost == [] and _rows(isolated_runtime["db"]) == []
+
+    say("네")
+    vendor = _vendor(isolated_runtime["db"])
+    row = _rows(isolated_runtime["db"])[0]
+    assert row["print_sender_name"] == "김철수"
+    assert row["print_sender_phone"] == "01099998888"
+    assert row["print_sender_zip"] == "04524"
+    assert row["print_sender_addr1"] == "서울시 중구 세종대로 110"
+    assert row["print_sender_addr2"] == "3층"
+    # 우체국에 등록되는 보내는 사람과 업체 정보는 그대로다.
+    assert row["api_sender_name"] == vendor["sender_name"] != "김철수"
+    assert epost[0]["ordNm"] == vendor["sender_name"]
+    assert epost[0]["ordZip"] == vendor["sender_zip"]
+    assert vendor["sender_name"] != "김철수" and vendor["sender_phone"] != "01099998888"
+    # 받는 분 정보와 섞이지 않는다.
+    assert row["recipient_name"] == "홍길동" and row["recipient_zip"] == "06236"
+
+
+def test_changing_only_the_sender_phone_keeps_the_rest_of_the_vendor_sender(isolated_runtime, epost):
+    _ready(FIELDS + "\n보내는분연락처: 010-7777-6666")
+    say("네")
+    vendor, row = _vendor(isolated_runtime["db"]), _rows(isolated_runtime["db"])[0]
+    assert row["print_sender_phone"] == "01077776666"
+    assert row["print_sender_name"] == vendor["sender_name"]
+    assert row["print_sender_zip"] == vendor["sender_zip"]
+    assert row["print_sender_addr1"] == vendor["sender_addr1"]
+    assert (row["print_sender_addr2"] or "") == (vendor["sender_addr2"] or "")
+
+
+def test_new_sender_address_does_not_inherit_the_old_detail_address(isolated_runtime, epost):
+    _ready(FIELDS + "\n보내는분주소: 서울시 중구 세종대로 110\n보내는분우편번호: 04524")
+    say("네")
+    row = _rows(isolated_runtime["db"])[0]
+    assert row["print_sender_addr1"] == "서울시 중구 세종대로 110"
+    assert (row["print_sender_addr2"] or "") == ""
+    assert row["print_sender_zip"] == "04524"
+
+
+def test_sender_address_without_zip_is_asked_for_and_never_mixed_with_the_old_zip(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n보내는분주소: 서울시 중구 세종대로 110")
+    assert "보내는 분 우편번호를 주소에서 찾지 못했어요" in reply
+    assert "접수할까요" not in reply
+    assert _draft()["confirm"] is False
+    assert say("네").count("보내는 분 우편번호") >= 1
+    assert epost == [] and _rows(isolated_runtime["db"]) == []
+
+    reply = say("보내는분우편번호: 04524")
+    assert "접수할까요" in reply
+    say("네")
+    assert _rows(isolated_runtime["db"])[0]["print_sender_zip"] == "04524"
+
+
+def test_sender_zip_inside_the_address_is_used(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n보내는분주소: [04524] 서울시 중구 세종대로 110")
+    assert "보내는 분 우편번호는 주소에 적힌 번호를 썼어요" in reply
+    say("네")
+    row = _rows(isolated_runtime["db"])[0]
+    assert row["print_sender_zip"] == "04524" and "04524" not in row["print_sender_addr1"]
+
+
+def test_sender_zip_is_found_by_kakao_with_only_the_address(isolated_runtime, epost, monkeypatch):
+    import httpx
+    from urllib.parse import unquote_plus
+
+    seen = []
+
+    def handler(request):
+        seen.append(unquote_plus(str(request.url)))
+        return httpx.Response(200, json=_docs("04524"))
+
+    _kakao(monkeypatch, handler)
+    reply = _ready(FIELDS + "\n보내는분: 김철수\n보내는분연락처: 010-9999-8888\n보내는분주소: 서울시 중구 세종대로 110")
+    assert "보내는 분 우편번호는 카카오 주소 검색으로 찾았어요" in reply
+    sender_queries = [url for url in seen if "세종대로" in url]
+    assert len(sender_queries) == 1
+    assert all("김철수" not in url and "9999" not in url and "홍길동" not in url for url in seen)
+
+def test_changing_the_sender_address_drops_the_old_sender_zip(isolated_runtime, epost):
+    _ready(FIELDS + "\n보내는분주소: 서울시 중구 세종대로 110\n보내는분우편번호: 04524")
+    reply = say("보내는분주소: 부산시 해운대구 센텀로 1")
+    assert "보내는 분 우편번호를 주소에서 찾지 못했어요" in reply
+    assert "04524" not in reply
+
+
+def test_sender_phone_and_zip_are_validated(isolated_runtime, epost):
+    reply = _ready(FIELDS + "\n보내는분연락처: 12\n보내는분우편번호: 123")
+    assert "보내는 분 연락처는 숫자 9~11자리" in reply
+    assert "보내는 분 우편번호는 숫자 5자리" in reply
+    say("네")
+    row = _rows(isolated_runtime["db"])[0]
+    assert row["print_sender_name"] == row["api_sender_name"]  # 잘못된 값은 버려지고 기본값이 쓰인다.
+
+
+def test_sender_can_be_reset_to_the_vendor_default(isolated_runtime, epost):
+    _ready(FIELDS + "\n" + NEW_SENDER)
+    reply = say("보내는분 기본")
+    assert "보내는 분: 업체 저장값 (기본)" in reply
+    assert not any(key.startswith("sender_") for key in _draft()["fields"])
+    assert "접수할까요" in reply
+    say("네")
+    row = _rows(isolated_runtime["db"])[0]
+    assert row["print_sender_name"] == row["api_sender_name"] != "김철수"
+
+
+def test_a_sender_change_after_the_summary_needs_a_new_yes(isolated_runtime, epost):
+    _ready()
+    say("보내는분: 박발송")
+    assert epost == []
+    assert _draft()["confirm"] is True
+    say("네")
+    assert _rows(isolated_runtime["db"])[0]["print_sender_name"] == "박발송"
+
+
+def test_every_box_label_carries_the_changed_sender(isolated_runtime, epost):
+    say("택배 접수할게")
+    say(FIELDS + "\n박스: 3\n보내는분: 박발송")
+    say("네")
+    rows = _rows(isolated_runtime["db"])
+    assert len(rows) == 3 and {row["print_sender_name"] for row in rows} == {"박발송"}
+
+
+def test_sender_labels_never_fill_the_recipient(isolated_runtime):
+    parsed = shipping_nlu.parse_labeled_fields(NEW_SENDER + "\n받는분: 홍길동\n주소: 서울시 강남구 테헤란로 152", "domestic")
+    assert parsed["sender_name"] == "김철수" and parsed["recipient_name"] == "홍길동"
+    assert parsed["sender_addr1"] == "서울시 중구 세종대로 110" and parsed["addr1"] == "서울시 강남구 테헤란로 152"
+    assert parsed["sender_phone"] == "010-9999-8888" and "recipient_phone" not in parsed
+    assert parsed["sender_zipcode"] == "04524" and "zipcode" not in parsed
+    fields, rejected = shipping_nlu.clean_fields("domestic", parsed)
+    assert fields["sender_phone"] == "01099998888" and not rejected
+
+
+def test_sender_fields_are_not_accepted_for_other_domains(isolated_runtime):
+    fields, _ = shipping_nlu.clean_fields("return_pickup", {"sender_name": "x", "recipient_name": "홍길동"})
+    assert "sender_name" not in fields
+    fields, _ = shipping_nlu.clean_fields("overseas", {"sender_name": "x"})
+    assert fields == {}
+
+
+def test_gpt_prompt_and_payload_keep_sender_values_out(isolated_runtime):
+    payload = shipping_nlu.gpt_payload(
+        shipping_nlu.collect_context("보내는분주소: 비밀로 12", draft_domain="domestic", fields={"sender_phone": "01099998888", "sender_name": "김철수"})
+    )
+    text = json.dumps(payload, ensure_ascii=False)
+    assert "01099998888" not in text and "김철수" not in text
+    assert "sender_name" in payload["filled_fields"]

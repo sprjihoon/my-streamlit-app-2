@@ -78,7 +78,14 @@ FIELD_LABELS = {
     "country": "국가",
     "weight_g": "무게(g)",
     "notes": "메모",
+    # 국내출고: 송장에 찍히는 보내는 사람만 바꾼다. 업체 저장 정보와 우체국 등록 정보는 건드리지 않는다.
+    "sender_name": "보내는 분(송장 표시)",
+    "sender_phone": "보내는 분 연락처",
+    "sender_zipcode": "보내는 분 우편번호",
+    "sender_addr1": "보내는 분 주소",
+    "sender_addr2": "보내는 분 상세주소",
 }
+SENDER_FIELDS = ("sender_name", "sender_phone", "sender_zipcode", "sender_addr1", "sender_addr2")
 INT_FIELDS = frozenset(("goods_qty", "box_quantity", "weight_g"))
 FIELD_KEYS = tuple(FIELD_LABELS)
 
@@ -86,6 +93,7 @@ DOMAIN_FIELDS: Dict[str, Tuple[str, ...]] = {
     DOMAIN_DOMESTIC: (
         "vendor_name", "recipient_name", "recipient_phone", "zipcode",
         "addr1", "addr2", "goods_name", "goods_qty", "box_quantity", "notes",
+        *SENDER_FIELDS,
     ),
     DOMAIN_RETURN: (
         "recipient_name", "recipient_phone", "zipcode", "addr1", "addr2",
@@ -106,6 +114,7 @@ FIELD_ORDER: Dict[str, Tuple[str, ...]] = {
     DOMAIN_DOMESTIC: (
         "vendor_name", "recipient_name", "recipient_phone", "zipcode",
         "addr1", "addr2", "goods_name", "goods_qty", "box_quantity", "notes",
+        *SENDER_FIELDS,
     ),
     DOMAIN_RETURN: (
         "pickup_date", "recipient_name", "recipient_phone", "zipcode",
@@ -126,6 +135,9 @@ TEXT_LIMITS = {
     "goods_name": 200,
     "country": 60,
     "notes": 300,
+    "sender_name": 60,
+    "sender_addr1": 200,
+    "sender_addr2": 200,
 }
 
 SYSTEM_PROMPT = """너는 물류센터 배송봇의 자연어 해석기다. DB나 우체국에 쓰지 않고 JSON만 반환한다.
@@ -143,7 +155,8 @@ SYSTEM_PROMPT = """너는 물류센터 배송봇의 자연어 해석기다. DB�
 - 업무와 무관한 말은 action=unknown, domain=none.
 - 국내출고에서 상품(goods_name)·수량(goods_qty)·업체(vendor_name)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 말하지 않았으면 null이다(기본값은 서버가 정한다).
 - 국내출고에서 박스·상자·송장이 몇 개(장)라는 말은 box_quantity, 상품 자체의 개수는 goods_qty다. 박스/송장이라는 말 없이 "3개"라고만 하면 goods_qty로 본다. 한 번에 한 명의 받는 사람만 다룬다.
-- recipient_phone은 숫자와 하이픈만, goods_qty·box_quantity는 정수, weight_g는 그램 정수(1.5kg=1500).
+- 국내출고에서 보내는 분(발송인)의 이름·연락처·우편번호·주소는 sender_name·sender_phone·sender_zipcode·sender_addr1·sender_addr2다. 사용자가 보내는 분을 바꾸겠다고 직접 말한 값만 넣고, 받는 분(recipient_*, zipcode, addr1, addr2)과 절대 섞지 않는다. 말하지 않았으면 null이다(기본은 업체에 저장된 보내는 분이다).
+- recipient_phone·sender_phone은 숫자와 하이픈만, goods_qty·box_quantity는 정수, weight_g는 그램 정수(1.5kg=1500).
 - pickup_date는 today를 기준으로 YYYY-MM-DD로 바꾼다. 내일·모레·다음 주 월요일 같은 상대 날짜도 바꾼다.
 - country는 사용자가 쓴 나라 이름 그대로 쓴다.
 - confidence는 0~1. 확실하지 않으면 낮게 쓴다.
@@ -283,9 +296,9 @@ def clean_fields(domain: str, raw: Any) -> Tuple[Dict[str, Any], List[str]]:
         value = raw.get(key)
         if value is None or (isinstance(value, str) and not value.strip()):
             continue
-        if key == "recipient_phone":
+        if key in ("recipient_phone", "sender_phone"):
             result: Any = clean_phone(value, domain)
-        elif key == "zipcode":
+        elif key in ("zipcode", "sender_zipcode"):
             result = clean_zipcode(value, domain)
         elif key == "pickup_date":
             result = clean_pickup_date(value)
@@ -385,6 +398,13 @@ _LABELS = {
     "country": ("국가", "나라", "목적지"),
     "weight_g": ("무게", "중량"),
     "notes": ("메모", "비고", "요청사항"),
+    "sender_name": ("보내는분", "보내는사람", "보내는이", "발송인", "발신인", "보내는분이름", "보내는분성함"),
+    "sender_phone": (
+        "보내는분연락처", "보내는분전화", "보내는분전화번호", "보내는분번호", "발송인연락처", "발송인전화", "발신번호",
+    ),
+    "sender_zipcode": ("보내는분우편번호", "보내는분우편", "발송지우편번호"),
+    "sender_addr1": ("보내는분주소", "보내는곳주소", "발송지주소", "발송지"),
+    "sender_addr2": ("보내는분상세주소", "발송지상세주소"),
 }
 _LABEL_TO_FIELD = {label: key for key, labels in _LABELS.items() for label in labels}
 _LABEL_LINE = re.compile(r"^\s*([가-힣A-Za-z ]{1,10}?)\s*[:：=]\s*(.+?)\s*$")

@@ -26,7 +26,9 @@ from backend.app.api.domestic_shipping import (
     create_domestic_for,
     ensure_domestic_tables,
     issue_label_grant,
+    _load_vendor,
 )
+from backend.app.services.shipping_nlu import SENDER_FIELDS
 from backend.app.config import settings
 from backend.app.services.epost.client import has_epost_credentials
 from backend.app.services.epost.fields import extract_zip_from_address, normalize_addr1
@@ -54,6 +56,7 @@ class Prepared:
     notices: List[str] = field(default_factory=list)
     vendor: Optional[Dict[str, Any]] = None
     zip_source: str = ""  # "" | "address" | "history" | "kakao"
+    sender_zip_source: str = ""  # 보내는 분 주소의 우편번호를 찾은 방법(같은 값)
 
     @property
     def complete(self) -> bool:
@@ -165,6 +168,23 @@ def _strip_zip(addr: str, zipcode: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def find_zip(addr1: str) -> Tuple[str, str, str]:
+    """주소로 우편번호를 찾는다. (우편번호, 우편번호를 뗀 주소, 출처). 못 찾으면 ("", 주소, "").
+
+    순서: 주소에 적힌 번호 → 같은 주소로 접수한 기록 → 카카오 주소 검색.
+    """
+    found = extract_zip_from_address(addr1)
+    if found:
+        return found, _strip_zip(addr1, found) or addr1, "address"
+    history = zip_from_history(addr1)
+    if history:
+        return history, addr1, "history"
+    looked_up = kakao_zip(addr1)
+    if looked_up:
+        return looked_up, addr1, "kakao"
+    return "", addr1, ""
+
+
 # ─────────────────────────────────────
 # 초안 준비
 # ─────────────────────────────────────
@@ -178,21 +198,22 @@ def prepare(fields: Dict[str, Any]) -> Prepared:
 
     addr1 = str(data.get("addr1") or "").strip()
     if addr1 and not data.get("zipcode"):
-        found = extract_zip_from_address(addr1)
+        found, cleaned, source = find_zip(addr1)
         if found:
             data["zipcode"] = found
-            data["addr1"] = _strip_zip(addr1, found) or addr1
-            prepared.zip_source = "address"
-        else:
-            history = zip_from_history(addr1)
-            if history:
-                data["zipcode"] = history
-                prepared.zip_source = "history"
-            else:
-                looked_up = kakao_zip(addr1)
-                if looked_up:
-                    data["zipcode"] = looked_up
-                    prepared.zip_source = "kakao"
+            data["addr1"] = cleaned
+            prepared.zip_source = source
+
+    # 보내는 분 주소를 바꾼 경우에도 우편번호가 있어야 한다(옛 우편번호를 새 주소에 붙이지 않는다).
+    sender_addr1 = str(data.get("sender_addr1") or "").strip()
+    if sender_addr1 and not data.get("sender_zipcode"):
+        found, cleaned, source = find_zip(sender_addr1)
+        if found:
+            data["sender_zipcode"] = found
+            data["sender_addr1"] = cleaned
+            prepared.sender_zip_source = source
+    if sender_addr1 and not data.get("sender_zipcode"):
+        prepared.missing.append("sender_zipcode")
 
     vendors = list_vendors()
     requested = str(data.get("vendor_name") or "").strip()
@@ -253,9 +274,37 @@ def label_count(fields: Dict[str, Any]) -> int:
     return max(1, min(count, MAX_LABELS))
 
 
+def has_sender_override(fields: Dict[str, Any]) -> bool:
+    return any(str(fields.get(key) or "").strip() for key in SENDER_FIELDS)
+
+
+def sender_print_fields(fields: Dict[str, Any], vendor: Dict[str, Any]) -> Dict[str, str]:
+    """송장에 찍을 보내는 사람. 말하지 않은 항목은 업체 저장값을 쓴다(웹의 '출력용 보내는 사람'과 같다).
+
+    우체국에 등록되는 보내는 사람과 업체 정보는 바꾸지 않는다. 바꾸지 않았다면 빈 값을 돌려준다.
+    """
+    if not has_sender_override(fields):
+        return {}
+    saved = _load_vendor(int(vendor["id"]))
+
+    def given(key: str) -> str:
+        return str(fields.get(key) or "").strip()
+
+    address_changed = bool(given("sender_addr1"))
+    return {
+        "print_sender_name": given("sender_name") or saved["sender_name"],
+        "print_sender_phone": given("sender_phone") or saved["sender_phone"],
+        "print_sender_zip": given("sender_zipcode") or saved["sender_zip"],
+        "print_sender_addr1": given("sender_addr1") or saved["sender_addr1"],
+        # 주소를 새로 말했다면 옛 상세주소는 이어 쓰지 않는다.
+        "print_sender_addr2": given("sender_addr2") or ("" if address_changed else saved["sender_addr2"]),
+    }
+
+
 def build_request(fields: Dict[str, Any], vendor: Dict[str, Any]) -> DomesticSubmitRequest:
     return DomesticSubmitRequest(
         vendor_id=int(vendor["id"]),
+        **sender_print_fields(fields, vendor),
         recipient_name=str(fields.get("recipient_name") or ""),
         recipient_phone=str(fields.get("recipient_phone") or ""),
         recipient_zip=str(fields.get("zipcode") or ""),
@@ -305,7 +354,10 @@ def submit(fields: Dict[str, Any], *, works_user_id: str, actor_name: str) -> Su
     if not prepared.complete or prepared.vendor is None:
         return SubmitResult(ok=False, message="접수에 필요한 정보가 아직 모자라요. 내용을 다시 확인해 주세요.")
 
-    request = build_request(prepared.fields, prepared.vendor)
+    try:
+        request = build_request(prepared.fields, prepared.vendor)
+    except HTTPException:
+        return SubmitResult(ok=False, message="업체 정보를 찾지 못했어요. 처음부터 다시 접수해 주세요.")
     name = (actor_name or "").strip() or UNKNOWN_ACTOR_NAME
     try:
         created = create_domestic_for(request, user_name=name, source=SOURCE_BOT)

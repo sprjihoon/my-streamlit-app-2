@@ -39,6 +39,7 @@ from backend.app.services.shipping_nlu import (
     FIELD_LABELS,
     FIELD_ORDER,
     PICKUP_MAX_DAYS,
+    SENDER_FIELDS,
     ShippingIntent,
     WORK_DOMAINS,
     collect_context,
@@ -66,10 +67,17 @@ _HELP = frozenset((
 _CANCEL = frozenset(("취소", "그만", "처음부터", "초기화", "리셋", "다시", "취소할게", "그만할게"))
 _YES = frozenset(("확인", "네", "넵", "예", "응", "어", "맞아", "맞아요", "그래", "좋아", "ㅇㅇ", "ㅇ", "접수", "접수해줘", "접수해"))
 _NO = frozenset(("아니", "아니요", "아냐", "아니야", "ㄴㄴ", "노"))
+# 바꿔 둔 보내는 분을 업체 기본값으로 되돌린다. 값이 아닌 '비우기'는 GPT가 표현할 수 없어 코드가 처리한다.
+_SENDER_RESET = frozenset((
+    "보내는분기본", "보내는분기본값", "보내는분기본으로", "보내는분원래대로", "보내는분업체기본", "보내는분업체기본값",
+    "보내는분초기화", "보내는분리셋", "보내는사람기본", "보내는사람기본값", "보내는사람원래대로",
+))
 
 REJECT_HINTS = {
     "recipient_phone": "연락처는 숫자 9~11자리로 보내 주세요.",
     "zipcode": "우편번호는 숫자 5자리로 보내 주세요.",
+    "sender_phone": "보내는 분 연락처는 숫자 9~11자리로 보내 주세요.",
+    "sender_zipcode": "보내는 분 우편번호는 숫자 5자리로 보내 주세요.",
     "pickup_date": f"회수일은 오늘부터 {PICKUP_MAX_DAYS}일 이내 날짜로 보내 주세요.",
     "goods_qty": "수량은 1~999 사이 숫자로 보내 주세요.",
     "box_quantity": "박스 수는 1~20 사이 숫자로 보내 주세요.",
@@ -154,6 +162,8 @@ _HELP_BODY = {
         f"{shipping_domestic.DEFAULT_BOX_LABEL} 박스로 접수해요.\n"
         f"같은 분께 박스가 여러 개면 '박스 3개'처럼 보내 주세요. 박스 1개당 송장 1장이고, 한 번에 {shipping_domestic.MAX_LABELS}장까지예요. "
         "받는 분이 여러 명이면 한 명씩 접수해 주세요.\n"
+        "송장에 찍히는 보내는 분을 바꾸려면 '보내는분: 이름', '보내는분연락처: 010-…', '보내는분주소: …'처럼 보내 주세요. "
+        "말하지 않은 항목은 업체 저장값이고, 업체 정보 자체는 바뀌지 않아요. 기본으로 되돌리려면 '보내는분 기본'이라고 보내세요.\n"
         "우편번호는 주소에서 찾아 보고, 못 찾으면 물어볼게요.\n"
         "내용을 보여 드리면 '네'라고 보내 주세요. 접수가 끝나면 송장 출력 링크를 바로 보내 드려요."
     ),
@@ -250,6 +260,16 @@ def render_domestic_summary(prepared: "shipping_domestic.Prepared") -> str:
     for key in ("recipient_name", "recipient_phone", "zipcode", "addr1", "addr2"):
         if fields.get(key) not in (None, ""):
             lines.append(f"• {FIELD_LABELS[key]}: {fields[key]}")
+    sender_lines = [
+        f"• {FIELD_LABELS[key]}: {fields[key]}"
+        for key in ("sender_name", "sender_phone", "sender_zipcode", "sender_addr1", "sender_addr2")
+        if fields.get(key) not in (None, "")
+    ]
+    if sender_lines:
+        lines.extend(sender_lines)
+        lines.append("  (말하지 않은 보내는 분 항목은 업체에 저장된 값으로 송장에 찍혀요.)")
+    else:
+        lines.append("• 보내는 분: 업체 저장값 (기본)")
     goods = str(fields.get("goods_name") or "").strip()
     qty = fields.get("goods_qty")
     lines.append(f"• 품명: {goods or shipping_domestic.DEFAULT_GOODS_NAME + ' (기본)'}")
@@ -283,13 +303,25 @@ def render_domestic_status(
         parts.append("우편번호는 같은 주소로 접수했던 기록에서 가져왔어요. 맞는지 확인해 주세요.")
     elif prepared.zip_source == "kakao":
         parts.append("우편번호는 카카오 주소 검색으로 찾았어요. 맞는지 확인해 주세요.")
+    sender_zip_notes = {
+        "address": "보내는 분 우편번호는 주소에 적힌 번호를 썼어요. 맞는지 확인해 주세요.",
+        "history": "보내는 분 우편번호는 같은 주소로 접수했던 기록에서 가져왔어요. 맞는지 확인해 주세요.",
+        "kakao": "보내는 분 우편번호는 카카오 주소 검색으로 찾았어요. 맞는지 확인해 주세요.",
+    }
+    if prepared.sender_zip_source in sender_zip_notes:
+        parts.append(sender_zip_notes[prepared.sender_zip_source])
     parts.extend(prepared.notices)
     missing = domestic_missing(prepared)
     if missing:
-        names = ", ".join(FIELD_LABELS[key] for key in missing if key != "zipcode")
+        names = ", ".join(FIELD_LABELS[key] for key in missing if key not in ("zipcode", "sender_zipcode"))
         lines: List[str] = []
         if "zipcode" in missing:
             lines.append("우편번호를 주소에서 찾지 못했어요. 5자리 우편번호도 보내 주세요. (예: 우편번호: 06236)")
+        if "sender_zipcode" in missing:
+            lines.append(
+                "보내는 분 우편번호를 주소에서 찾지 못했어요. 5자리 우편번호도 보내 주세요. "
+                "(예: 보내는분우편번호: 06236)"
+            )
         if names:
             lines.append(f"아직 필요한 정보: {names}\n이어서 보내 주세요.")
         parts.append("\n".join(lines))
@@ -485,6 +517,10 @@ async def _decide_reply(
         clear_draft(user_id, scoped)
         return f"{DOMAIN_LABELS[draft_domain]} 접수를 취소했어요. 처음부터 다시 시작할 수 있어요."
 
+    if draft_domain == DOMAIN_DOMESTIC and compact in _SENDER_RESET:
+        kept = {key: value for key, value in draft_fields.items() if key not in SENDER_FIELDS}
+        return await _domestic_progress(user_id, scoped, kept, [])
+
     # 2) GPT 해석 (실패하면 결정적 fallback)
     intent = await interpret_or_fallback(text, context)
     return await _apply_intent(user_id, scoped, text, intent, draft, user_name)
@@ -527,6 +563,8 @@ async def _apply_intent(
         if intent.domain == DOMAIN_DOMESTIC and "addr1" in intent.fields and "zipcode" not in intent.fields:
             # 주소를 고쳤는데 예전 우편번호가 남아 있으면 틀린 번호로 접수된다. 다시 찾게 비운다.
             base_fields.pop("zipcode", None)
+        if intent.domain == DOMAIN_DOMESTIC and "sender_addr1" in intent.fields and "sender_zipcode" not in intent.fields:
+            base_fields.pop("sender_zipcode", None)
         merged = {**base_fields, **intent.fields}
         if intent.domain == DOMAIN_DOMESTIC:
             return await _domestic_progress(user_id, scoped, merged, intent.rejected, switched=switched)
