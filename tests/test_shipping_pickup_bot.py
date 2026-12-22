@@ -596,7 +596,7 @@ def test_other_users_saved_addresses_are_never_reachable(isolated_runtime, linke
 
 def test_unlinked_works_account_cannot_use_saved_addresses(isolated_runtime, linked):
     reply = say("회수 신청할게\n저장주소: 본사", uid="works-unknown")
-    assert "웹 계정과 웍스 계정이 연결돼 있지 않아" in reply
+    assert "웹 계정과 웍스 계정이 연결돼 있지 않아" in reply and "내 웍스 ID: works-unknown" in reply
     assert "저장고객" not in reply and "세종대로" not in reply
     fields = shipping_bot.load_draft("works-unknown", shipping_bot.scope_channel("works-unknown", CID)).get("fields", {})
     assert "recipient_name" not in fields
@@ -658,6 +658,7 @@ def test_empty_saved_list_names_the_linked_web_account(isolated_runtime, linked)
         con.commit()
     reply = say("회수 신청할게\n저장주소: 스프링본사", uid=uid, name="박다른")
     assert "박다른(park)" in reply and "저장된 주소지가 없어요" in reply and "계정별로" in reply
+    assert "내 웍스 ID: works-id-park" in reply  # 관리자가 그대로 복사해 연결할 수 있다.
     assert "저장고객" not in reply and "경기창고" not in reply  # 다른 계정 주소지는 드러내지 않는다.
 
 

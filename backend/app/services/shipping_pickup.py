@@ -317,29 +317,37 @@ def _account_hint(web_user_id: int) -> str:
     return f"{nickname}({username})" if nickname and username else (nickname or username)
 
 
-def _empty_message(web_user_id: int, tail: str) -> str:
+def _works_id_hint(works_user_id: str) -> str:
+    return f" (내 웍스 ID: {str(works_user_id or '').strip()})" if str(works_user_id or "").strip() else ""
+
+
+def _empty_message(web_user_id: int, works_user_id: str, tail: str) -> str:
     account = _account_hint(web_user_id)
     head = f"연결된 웹 계정 {account}에 저장된 주소지가 없어요." if account else "저장된 주소지가 없어요."
-    return f"{head} 저장된 주소지는 웹에 로그인한 계정별로 따로 저장돼요. {tail}"
+    return (
+        f"{head} 저장된 주소지는 웹에 로그인한 계정별로 따로 저장돼요. "
+        f"주소지를 저장한 웹 계정의 사용자 정보에 웍스 ID를 연결해 달라고 관리자에게 요청해 주세요{_works_id_hint(works_user_id)}. {tail}"
+    )
 
 
-_UNLINKED = (
-    "웹 계정과 웍스 계정이 연결돼 있지 않아 저장된 주소지를 불러올 수 없어요. "
-    "웍스 이름과 똑같은 웹 계정도 찾지 못했어요. "
-    "관리자에게 사용자 정보의 웍스 ID 연결을 요청해 주세요. 지금은 주소를 직접 보내 주세요."
-)
+def _unlinked_message(works_user_id: str) -> str:
+    return (
+        "웹 계정과 웍스 계정이 연결돼 있지 않아 저장된 주소지를 불러올 수 없어요. "
+        "웍스 이름과 똑같은 웹 계정도 찾지 못했어요. "
+        f"관리자에게 사용자 정보의 웍스 ID 연결을 요청해 주세요{_works_id_hint(works_user_id)}. 지금은 주소를 직접 보내 주세요."
+    )
 
 
 def list_saved(works_user_id: str, works_name: str = "") -> SavedLookup:
     """내 저장된 주소지 별칭 목록(읽기 전용)."""
     web_id = web_user_id_for_works(works_user_id, works_name)
     if web_id is None:
-        return SavedLookup(status="unlinked", message=_UNLINKED)
+        return SavedLookup(status="unlinked", message=_unlinked_message(works_user_id))
     rows = _saved_rows(web_id)
     if not rows:
         return SavedLookup(
             status="empty",
-            message=_empty_message(web_id, "이 계정으로 웹 회수신청 화면에서 '해당 정보 저장하기'로 먼저 저장해 주세요."),
+            message=_empty_message(web_id, works_user_id, "이 계정으로 웹 회수신청 화면에서 '해당 정보 저장하기'로 먼저 저장해 주세요."),
         )
     return SavedLookup(status="ok", labels=[row["label"] for row in rows], fields={"items": rows})
 
@@ -348,10 +356,10 @@ def load_saved(works_user_id: str, wanted: str, works_name: str = "") -> SavedLo
     """별칭으로 내 저장된 주소지를 찾는다. 정확히 같은 별칭을 우선하고, 없으면 하나로 정해질 때만 부분 일치를 쓴다."""
     web_id = web_user_id_for_works(works_user_id, works_name)
     if web_id is None:
-        return SavedLookup(status="unlinked", message=_UNLINKED)
+        return SavedLookup(status="unlinked", message=_unlinked_message(works_user_id))
     rows = _saved_rows(web_id)
     if not rows:
-        return SavedLookup(status="empty", message=_empty_message(web_id, "지금은 주소를 직접 보내 주세요."))
+        return SavedLookup(status="empty", message=_empty_message(web_id, works_user_id, "지금은 주소를 직접 보내 주세요."))
     key = _label_key(wanted)
     labels = [row["label"] for row in rows][:MAX_LISTED_LABELS]
     exact = [row for row in rows if _label_key(row["label"]) == key]
