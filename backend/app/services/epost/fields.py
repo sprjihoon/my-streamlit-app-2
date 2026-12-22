@@ -289,7 +289,7 @@ INSERT_ORDER_KEYS = [
 ]
 
 
-DEFAULT_PICKUP_MAX_DAYS = 21
+DEFAULT_PICKUP_MAX_DAYS = 14
 
 
 def pickup_max_days() -> int:

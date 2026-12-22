@@ -129,7 +129,7 @@ def test_weekend_and_new_year_2027_are_explained(isolated_runtime, env):
 def test_a_holiday_at_the_edge_of_the_window_offers_only_one_side(isolated_runtime, env):
     assert epost_fields.nearest_pickup_days("2026-12-23") == (None, "2026-12-24")  # 오늘 이전은 제안하지 않는다.
     first, last = epost_fields.pickup_window()
-    assert (first, last) == ("2026-12-23", "2027-01-12")
+    assert (first, last) == ("2026-12-23", "2027-01-05")  # 기본 14일: 12/22 + 14일 = 1/5(화)
 
 
 # ─────────────────────────────────────────────
@@ -188,7 +188,7 @@ def test_range_that_collapses_to_one_day_is_a_normal_single_order(isolated_runti
     [
         ("회수일: 12/30\n회수종료일: 12/28", "종료일(12/28(월))이 시작일(12/30(수))보다 빨라요"),
         ("회수일: 12/26\n회수종료일: 12/27", "수거할 수 있는 평일이 없어요"),
-        ("회수일: 12/23\n회수종료일: 1/12", "한 번에 최대 10일"),
+        ("회수일: 12/23\n회수종료일: 1/12", "1/5(화)까지만 신청할 수 있어요"),
         ("회수일: 12/28\n회수종료일: 1/5\n박스: 6", "송장 36장"),
     ],
 )
@@ -320,9 +320,8 @@ def test_range_starting_today_or_in_the_past_is_refused(isolated_runtime, env):
 
 
 def test_pickup_window_follows_a_single_configurable_limit(isolated_runtime, env, monkeypatch):
-    assert epost_fields.pickup_max_days() == 21
+    assert epost_fields.pickup_max_days() == 14  # 우체국 허용 기간이 확인될 때까지 안전하게 2주
     monkeypatch.setenv("EPOST_PICKUP_MAX_DAYS", "14")
-    assert epost_fields.pickup_max_days() == 14
     assert epost_fields.pickup_window() == ("2026-12-23", "2027-01-05")  # 12/22 + 14일 = 1/5(화)
     with pytest.raises(ValueError, match="14일 이내"):
         epost_fields.normalize_ret_visit_ymd("2027-01-06")
@@ -333,12 +332,22 @@ def test_pickup_window_follows_a_single_configurable_limit(isolated_runtime, env
     reply = say("회수종료일: 2027-01-12")
     assert "접수할까요" not in reply and "1/5(화)까지만 신청할 수 있어요" in reply
     monkeypatch.setenv("EPOST_PICKUP_MAX_DAYS", "abc")
-    assert epost_fields.pickup_max_days() == 21
+    assert epost_fields.pickup_max_days() == 14
+    # 환경변수로 늘리면 웹·봇이 함께 따라간다.
+    monkeypatch.setenv("EPOST_PICKUP_MAX_DAYS", "21")
+    assert epost_fields.pickup_window() == ("2026-12-23", "2027-01-12")
+    assert epost_fields.normalize_ret_visit_ymd("2027-01-12") == "20270112"
+
+
+def test_range_limits_on_days_and_invoices_when_the_window_is_wider(isolated_runtime, env, monkeypatch):
+    monkeypatch.setenv("EPOST_PICKUP_MAX_DAYS", "30")
+    reply = _start("회수일: 12/23\n회수종료일: 1/20")
+    assert "한 번에 최대 10일" in reply and "접수할까요" not in reply
 
 
 def test_far_weekend_date_gets_the_window_message_not_a_weekend_one(isolated_runtime, env):
     reply = _start("회수일: 2027-03-06")  # 토요일이지만 기간 밖
-    assert "수거 희망일은 오늘부터 21일 이내" in reply and "12/23(수)부터 1/12(화)까지 신청할 수 있어요" in reply
+    assert "수거 희망일은 오늘부터 14일 이내" in reply and "12/23(수)부터 1/5(화)까지 신청할 수 있어요" in reply
     assert "토요일이에요" not in reply
 
 
@@ -347,6 +356,6 @@ def test_epost_rejection_is_reported_as_not_booked_with_the_possible_dates(isola
     env["fail_at"] = 1
     env["fail_msg"] = "EPost Error ERR-300: 수거희망일이 허용 범위를 벗어났습니다."
     reply = say("네")
-    assert "우체국이 접수를 받지 않았어요" in reply and "12/23(수)~1/12(화)" in reply
+    assert "우체국이 접수를 받지 않았어요" in reply and "12/23(수)~1/5(화)" in reply
     assert "확인되지 않았어요" not in reply  # '접수됐는지 모름'으로 안내하지 않는다.
     assert _draft()["fields"]["pickup_date"] == "2026-12-28"  # 초안은 남아 다시 고칠 수 있다.
