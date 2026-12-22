@@ -581,119 +581,47 @@ def test_partial_alias_is_accepted_only_when_it_is_unique(isolated_runtime, link
     assert "recipient_name" not in fields  # 하나로 정해지지 않으면 아무것도 채우지 않는다.
 
 
-def test_unknown_alias_lists_my_labels_only(isolated_runtime, linked):
+def test_unknown_alias_lists_every_shared_label(isolated_runtime, linked):
     reply = _start_with_alias("회수 신청할게\n저장주소: 없는곳")
-    assert "찾지 못했어요" in reply and "본사" in reply and "경기창고" in reply
-    assert "박네집" not in reply and "박다른고객" not in reply  # 다른 사람 주소지는 보이지 않는다.
+    assert "찾지 못했어요" in reply and "본사" in reply and "경기창고" in reply and "박네집" in reply
     fields = shipping_bot.load_draft(WORKS_ID, shipping_bot.scope_channel(WORKS_ID, CID))["fields"]
     assert "recipient_name" not in fields
 
 
-def test_other_users_saved_addresses_are_never_reachable(isolated_runtime, linked):
-    reply = _start_with_alias("회수 신청할게\n저장주소: 박네집")
-    assert "박다른고객" not in reply and "올림픽로" not in reply and "찾지 못했어요" in reply
+def test_saved_addresses_are_shared_with_every_employee(isolated_runtime, linked):
+    # 다른 직원이 등록한 주소지도, 웹 계정과 연결되지 않은 웍스 사용자도 별칭으로 쓸 수 있다(대신 접수).
+    reply = say("회수 신청할게\n저장주소: 박네집", uid="works-unknown")
+    assert "저장된 주소지 '박네집'을 불러왔어요" in reply or "저장된 주소지 '박네집'를 불러왔어요" in reply
+    fields = shipping_bot.load_draft("works-unknown", shipping_bot.scope_channel("works-unknown", CID))["fields"]
+    assert fields["recipient_name"] == "박다른고객" and fields["zipcode"] == "05500" and fields["addr2"] == "101호"
 
 
-def test_unlinked_works_account_cannot_use_saved_addresses(isolated_runtime, linked):
-    reply = say("회수 신청할게\n저장주소: 본사", uid="works-unknown")
-    assert "웹 계정과 웍스 계정이 연결돼 있지 않아" in reply and "내 웍스 ID: works-unknown" in reply
-    assert "저장고객" not in reply and "세종대로" not in reply
-    fields = shipping_bot.load_draft("works-unknown", shipping_bot.scope_channel("works-unknown", CID)).get("fields", {})
-    assert "recipient_name" not in fields
+def test_a_shared_address_can_be_ordered_end_to_end_by_someone_else(isolated_runtime, linked, epost):
+    _start_with_alias("회수 신청할게\n저장주소: 박네집\n회수일: " + _next_pickup_day())
+    say("네", uid=WORKS_ID)
+    assert epost and epost[0]["recNm"] == "박다른고객"
 
 
-def test_a_works_id_shared_by_two_accounts_is_not_trusted(isolated_runtime, linked):
-    with sqlite3.connect(isolated_runtime["db"]) as con:
-        con.execute("UPDATE users SET naver_works_id = ? WHERE username = 'park'", (WORKS_ID,))
-        con.commit()
-    assert shipping_pickup.web_user_id_for_works(WORKS_ID) is None
+def test_same_label_from_two_people_is_never_guessed(isolated_runtime, linked):
+    _save_address(isolated_runtime["db"], "park", "본사", name="박본사담당", addr1="서울특별시 송파구 올림픽로 2", zipcode="05501")
     reply = _start_with_alias("회수 신청할게\n저장주소: 본사")
-    assert "연결돼 있지 않아" in reply and "저장고객" not in reply
+    assert "비슷한 저장된 주소지가 여러 개" in reply and "본사(김접수)" in reply and "본사(박다른)" in reply
+    fields = shipping_bot.load_draft(WORKS_ID, shipping_bot.scope_channel(WORKS_ID, CID)).get("fields", {})
+    assert "recipient_name" not in fields  # 어느 쪽인지 정해지지 않으면 아무것도 채우지 않는다.
 
 
-def test_works_id_alone_is_not_matched_by_username(isolated_runtime, linked):
-    # 웍스 ID가 웹 아이디와 우연히 같아도(이름 정보 없이는) 연결로 보지 않는다.
-    assert shipping_pickup.web_user_id_for_works("kim") is None
-
-
-def _unlink(db_path, username, value=None):
-    with sqlite3.connect(db_path) as con:
-        con.execute("UPDATE users SET naver_works_id = ? WHERE username = ?", (value, username))
-        con.commit()
-
-
-def test_unlinked_account_is_found_by_exact_unique_works_name(isolated_runtime, linked):
-    _unlink(isolated_runtime["db"], "kim", None)
-    assert shipping_pickup.web_user_id_for_works("works-new", NAME) == linked["kim"]
-    reply = say("회수 신청할게\n저장주소: 본사", uid="works-new")
-    assert "저장된 주소지 '본사'를 불러왔어요" in reply
-    assert "박네집" not in reply and "박다른고객" not in reply
-
-
-def test_default_username_in_works_id_column_does_not_block_name_match(isolated_runtime, linked):
-    _unlink(isolated_runtime["db"], "kim", "kim")  # 웹에서 비워 두면 아이디가 들어간다.
-    assert shipping_pickup.web_user_id_for_works("works-new", NAME) == linked["kim"]
-
-
-def test_name_match_is_refused_when_ambiguous_or_linked_elsewhere(isolated_runtime, linked):
-    # 다른 웍스 ID가 이미 연결된 계정은 같은 이름이라도 다른 사람이다.
-    assert shipping_pickup.web_user_id_for_works("works-new", NAME) is None
-    # 같은 이름의 계정이 둘이면 정하지 않는다.
-    _unlink(isolated_runtime["db"], "kim", None)
-    with sqlite3.connect(isolated_runtime["db"]) as con:
-        con.execute(
-            "INSERT INTO users (username, password_hash, nickname, naver_works_id) VALUES ('kim2', 'x', ?, NULL)", (NAME,)
-        )
-        con.commit()
-    assert shipping_pickup.web_user_id_for_works("works-new", NAME) is None
-    reply = say("회수 신청할게\n저장주소: 본사", uid="works-new")
-    assert "연결돼 있지 않아" in reply and "저장고객" not in reply
-
-
-def test_empty_saved_list_names_the_linked_web_account(isolated_runtime, linked):
-    # 주소지가 다른 웹 계정에 저장돼 있을 때 어느 계정에 연결됐는지 바로 알 수 있어야 한다.
-    uid = "works-id-park"  # 박다른(park)은 저장된 주소지가 하나(박네집) 있으므로 비우고 시험한다.
-    with sqlite3.connect(isolated_runtime["db"]) as con:
-        con.execute("DELETE FROM saved_recipients WHERE user_id = ?", (linked["park"],))
-        con.commit()
-    reply = say("회수 신청할게\n저장주소: 스프링본사", uid=uid, name="박다른")
-    assert "박다른(park)" in reply and "저장된 주소지가 없어요" in reply and "계정별로" in reply
-    assert "내 웍스 ID: works-id-park" in reply  # 관리자가 그대로 복사해 연결할 수 있다.
-    assert "저장고객" not in reply and "경기창고" not in reply  # 다른 계정 주소지는 드러내지 않는다.
-
-
-def test_exact_works_id_link_wins_over_name(isolated_runtime, linked):
-    assert shipping_pickup.web_user_id_for_works(WORKS_ID, "박다른") == linked["kim"]
-    # 웍스 ID가 중복 연결돼 있으면 이름으로 우회하지 않는다.
-    with sqlite3.connect(isolated_runtime["db"]) as con:
-        con.execute("UPDATE users SET naver_works_id = ? WHERE username = 'park'", (WORKS_ID,))
-        con.commit()
-    assert shipping_pickup.web_user_id_for_works(WORKS_ID, NAME) is None
-
-
-def test_listing_saved_addresses_is_read_only_and_private(isolated_runtime, linked):
+def test_listing_saved_addresses_is_read_only_and_hides_phones(isolated_runtime, linked):
     before = _snapshot(isolated_runtime["db"])
     reply = run(
         shipping_bot._apply_intent(
-            WORKS_ID, shipping_bot.scope_channel(WORKS_ID, CID), "저장된 주소지 보여줘",
+            "works-unknown", shipping_bot.scope_channel("works-unknown", CID), "저장된 주소지 보여줘",
             shipping_nlu.ShippingIntent(domain="return_pickup", action=shipping_nlu.ACTION_LIST_SAVED, confidence=1.0),
             {}, NAME,
         )
     )
-    assert "본사" in reply and "경기창고" in reply and "저장고객" in reply
-    assert "박네집" not in reply and "01077776666" not in reply and "010-7777-6666" not in reply  # 연락처는 목록에 넣지 않는다.
+    assert "본사" in reply and "경기창고" in reply and "박네집" in reply
+    assert "01077776666" not in reply and "010-7777-6666" not in reply  # 연락처는 목록에 넣지 않는다.
     assert _snapshot(isolated_runtime["db"]) == before
-
-
-def test_listing_for_unlinked_user_reveals_nothing(isolated_runtime, linked):
-    reply = run(
-        shipping_bot._apply_intent(
-            "works-unknown", shipping_bot.scope_channel("works-unknown", CID), "저장된 주소지",
-            shipping_nlu.ShippingIntent(domain="return_pickup", action=shipping_nlu.ACTION_LIST_SAVED, confidence=1.0),
-            {}, NAME,
-        )
-    )
-    assert "연결돼 있지 않아" in reply and "본사" not in reply
 
 
 def _snapshot(db_path):
@@ -774,3 +702,129 @@ def test_gpt_flow_loads_a_saved_address_without_sending_values(isolated_runtime,
     reply = say("본사에서 중형 박스 두 개 회수해줘", uid=WORKS_ID)
     assert "저장고객" not in seen["payload"] and "세종대로" not in seen["payload"]
     assert "수거지 고객: 저장고객" in reply and "박스 규격: 중형" in reply and "박스 수: 2개" in reply
+
+
+def _next_pickup_day():
+    from backend.app.services.epost.fields import default_ret_visit_iso
+
+    return default_ret_visit_iso()
+
+
+# ─────────────────────────────────────
+# 모드 시작·종료·확인·설명 (작업일지봇과 같은 명령 방식)
+# ─────────────────────────────────────
+
+
+def _mode(uid=UID, cid=CID):
+    return shipping_bot.get_mode(uid, shipping_bot.scope_channel(uid, cid))
+
+
+@pytest.mark.parametrize(
+    "command, domain, label",
+    [
+        ("택배모드 시작", "domestic", "택배모드"),
+        ("택배모드시작", "domestic", "택배모드"),
+        ("국내출고모드 시작", "domestic", "택배모드"),
+        ("회수모드 시작", "return_pickup", "회수모드"),
+        ("회수 모드", "return_pickup", "회수모드"),
+        ("회수신청모드 시작!", "return_pickup", "회수모드"),
+        ("해외모드 시작", "overseas", "해외모드"),
+        ("해외배송모드 시작", "overseas", "해외모드"),
+    ],
+)
+def test_mode_start_commands(isolated_runtime, command, domain, label):
+    reply = say(command)
+    assert f"{label}를 시작했어요" in reply and "모드종료" in reply and "기능설명" in reply
+    assert "받는분: " in reply or "국가: " in reply  # 바로 보낼 양식 예시
+    assert _mode() == domain
+
+
+def test_natural_sentences_do_not_start_a_mode(isolated_runtime, epost):
+    for text in ("회수 신청할게", "택배 접수할게", "회수신청", "해외배송 접수할게"):
+        say(text)
+        assert _mode() == "none", text
+        shipping_bot.clear_draft(UID, shipping_bot.scope_channel(UID, CID))
+
+
+def test_in_return_mode_the_form_can_be_sent_without_naming_the_task(isolated_runtime, epost):
+    say("회수모드 시작")
+    reply = say(RET)
+    assert _draft()["domain"] == "return_pickup"
+    assert "수거지 고객: 홍길동" in reply and "접수할까요" in reply
+    reply = say("네")
+    assert len(epost) == 1 and "송장번호" in reply
+    assert _mode() == "return_pickup"  # 접수가 끝나도 모드는 유지돼 연달아 접수할 수 있다.
+    assert _draft() == {}
+
+
+def test_in_domestic_mode_form_goes_to_the_domestic_flow(isolated_runtime, epost):
+    say("택배모드 시작")
+    say("받는분: 홍길동\n연락처: 010-1234-5678")
+    assert _draft()["domain"] == "domestic"
+
+
+def test_other_task_is_not_started_inside_a_mode(isolated_runtime, epost):
+    say("택배모드 시작")
+    reply = say("회수 신청할게")
+    assert "지금은 택배모드예요" in reply and "회수모드 시작" in reply and "모드종료" in reply
+    assert _draft() == {} and _mode() == "domestic"
+
+
+def test_mode_switch_cancels_the_running_draft_and_says_so(isolated_runtime, epost):
+    say("회수모드 시작")
+    say(RET)
+    assert _draft()["domain"] == "return_pickup"
+    reply = say("택배모드 시작")
+    assert "택배모드를 시작했어요" in reply and "회수신청 접수는 취소했어요" in reply
+    assert _draft() == {} and _mode() == "domestic"
+
+
+def test_mode_end_clears_mode_and_draft_and_repeating_is_harmless(isolated_runtime, epost):
+    say("회수모드 시작")
+    say(RET)
+    reply = say("모드종료")
+    assert "회수모드를 종료했어요" in reply and "접수는 취소했어요" in reply and "택배모드 시작" in reply
+    assert _mode() == "none" and _draft() == {} and epost == []
+    assert "이미 기본상태" in say("모드 종료")
+
+
+@pytest.mark.parametrize("word", ["모드종료", "모드 종료", "종료", "끝"])
+def test_mode_end_wordings(isolated_runtime, word):
+    say("택배모드 시작")
+    assert "종료했어요" in say(word) and _mode() == "none"
+
+
+def test_current_mode_reports_mode_and_running_task(isolated_runtime, epost):
+    assert "기본상태" in say("현재모드")
+    say("회수모드 시작")
+    assert "회수모드입니다" in say("현재모드") and "진행 중인 접수는 없어요" in say("현재 모드")
+    say(RET)
+    assert "진행 중인 접수: 회수신청" in say("현재모드")
+
+
+def test_help_inside_and_outside_a_mode_lists_the_commands(isolated_runtime):
+    outside = say("기능설명")
+    assert "[모드]" in outside and "택배모드 시작" in outside and "모드종료" in outside and "현재모드" in outside
+    say("회수모드 시작")
+    inside = say("기능설명")
+    assert "[회수모드]" in inside and "박스규격" in inside and "모드종료" in inside and "택배모드 시작" in inside
+    assert "명령어" and "택배모드 시작" in say("명령어")
+
+
+def test_unclear_text_in_a_mode_shows_the_form_instead_of_guessing(isolated_runtime):
+    say("회수모드 시작")
+    reply = say("ㅁㄴㅇㄹ")
+    assert "회수모드예요" in reply and "받는분: 홍길동" in reply and "모드종료" in reply
+    assert _draft() == {}
+
+
+def test_greeting_and_idle_guide_name_the_mode_commands(isolated_runtime):
+    reply = say("안녕하세요")
+    assert "택배모드 시작" in reply and "회수모드 시작" in reply and "해외모드 시작" in reply and "모드종료" in reply
+
+
+def test_modes_are_separate_per_user_and_room(isolated_runtime):
+    say("택배모드 시작")
+    assert _mode("other-user", CID) == "none" and _mode(UID, "room-2") == "none"
+    say("회수모드 시작", uid="other-user")
+    assert _mode() == "domestic" and _mode("other-user") == "return_pickup"

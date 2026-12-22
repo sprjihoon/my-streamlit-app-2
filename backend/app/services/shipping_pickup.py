@@ -226,7 +226,7 @@ MAX_LISTED_LABELS = 15
 
 @dataclass
 class SavedLookup:
-    """저장된 주소지 조회 결과. status: ok | unlinked | empty | none | ambiguous"""
+    """저장된 주소지 조회 결과. status: ok | empty | none | ambiguous"""
 
     status: str
     label: str = ""
@@ -239,57 +239,21 @@ def _label_key(text: str) -> str:
     return "".join(str(text or "").split()).lower()
 
 
-def _name_key(text: Any) -> str:
-    return " ".join(str(text or "").split())
-
-
-def web_user_id_for_works(works_user_id: str, works_name: str = "") -> Optional[int]:
-    """웍스 사용자와 연결된 웹 계정.
-
-    1) users.naver_works_id가 웍스 ID와 정확히 같으면 그 계정(여러 개면 신뢰하지 않는다).
-    2) 연결된 계정이 없을 때만, 웍스에 등록된 이름이 웹 이름(nickname) 또는 아이디(username)와
-       똑같고 그런 계정이 정확히 한 명일 때 그 계정. 다른 웍스 ID가 이미 연결된 계정은 제외한다.
-    """
-    works_id = str(works_user_id or "").strip()
-    if not works_id:
-        return None
+def _saved_rows() -> List[Dict[str, Any]]:
+    """저장된 주소지는 직원 모두가 함께 쓴다(대신 접수해 줄 수 있어야 하므로). 등록한 사람 이름만 함께 가져온다."""
+    ensure_pickup_tables()
+    cols = "s.label, s.recipient_name, s.recipient_phone, s.zipcode, s.addr1, s.addr2"
     with get_connection() as con:
         try:
-            rows = con.execute("SELECT user_id FROM users WHERE naver_works_id = ?", (works_id,)).fetchall()
-            if rows:
-                # 같은 웍스 ID가 여러 계정에 붙어 있으면 누구 것인지 알 수 없으므로 쓰지 않는다.
-                return int(rows[0][0]) if len(rows) == 1 else None
-            name = _name_key(works_name)
-            if not name:
-                return None
-            candidates = con.execute(
-                "SELECT user_id, username, nickname, naver_works_id FROM users"
+            rows = con.execute(
+                f"SELECT {cols}, COALESCE(u.nickname, '') FROM saved_recipients s "
+                "LEFT JOIN users u ON u.user_id = s.user_id ORDER BY s.label COLLATE NOCASE, s.id"
             ).fetchall()
-        except Exception:
-            return None
-    matched = []
-    for user_id, username, nickname, linked_id in candidates:
-        if name not in (_name_key(nickname), _name_key(username)):
-            continue
-        linked_id = str(linked_id or "").strip()
-        # 웹에서 계정을 만들 때 비워 두면 아이디가 대신 들어간다. 그건 '연결'이 아니므로 허용하고,
-        # 다른 웍스 ID가 따로 지정된 계정은 다른 사람이므로 제외한다.
-        if linked_id and linked_id != str(username or "").strip():
-            continue
-        matched.append(int(user_id))
-    return matched[0] if len(matched) == 1 else None
-
-
-def _saved_rows(web_user_id: int) -> List[Dict[str, Any]]:
-    ensure_pickup_tables()
-    with get_connection() as con:
-        rows = con.execute(
-            """
-            SELECT label, recipient_name, recipient_phone, zipcode, addr1, addr2
-            FROM saved_recipients WHERE user_id = ? ORDER BY created_at DESC, id DESC
-            """,
-            (web_user_id,),
-        ).fetchall()
+        except Exception:  # users 테이블이 없는 환경
+            rows = [
+                tuple(row) + ("",)
+                for row in con.execute(f"SELECT {cols} FROM saved_recipients s ORDER BY s.label COLLATE NOCASE, s.id").fetchall()
+            ]
     return [
         {
             "label": str(row[0] or ""),
@@ -298,70 +262,36 @@ def _saved_rows(web_user_id: int) -> List[Dict[str, Any]]:
             "zipcode": str(row[3] or ""),
             "addr1": str(row[4] or ""),
             "addr2": str(row[5] or ""),
+            "owner": str(row[6] or ""),
         }
         for row in rows
     ]
 
 
-def _account_hint(web_user_id: int) -> str:
-    """연결된 웹 계정을 알려 줘서 '다른 계정에 저장했는지' 바로 확인할 수 있게 한다."""
-    try:
-        with get_connection() as con:
-            row = con.execute("SELECT username, nickname FROM users WHERE user_id = ?", (web_user_id,)).fetchone()
-    except Exception:
-        return ""
-    if not row:
-        return ""
-    nickname = str(row[1] or "").strip()
-    username = str(row[0] or "").strip()
-    return f"{nickname}({username})" if nickname and username else (nickname or username)
+def _shown_label(row: Dict[str, Any], rows: List[Dict[str, Any]]) -> str:
+    """같은 별칭을 여러 사람이 등록했다면 등록자를 붙여 구분한다."""
+    same = [r for r in rows if _label_key(r["label"]) == _label_key(row["label"])]
+    return f"{row['label']}({row['owner']})" if len(same) > 1 and row.get("owner") else row["label"]
 
 
-def _works_id_hint(works_user_id: str) -> str:
-    return f" (내 웍스 ID: {str(works_user_id or '').strip()})" if str(works_user_id or "").strip() else ""
-
-
-def _empty_message(web_user_id: int, works_user_id: str, tail: str) -> str:
-    account = _account_hint(web_user_id)
-    head = f"연결된 웹 계정 {account}에 저장된 주소지가 없어요." if account else "저장된 주소지가 없어요."
-    return (
-        f"{head} 저장된 주소지는 웹에 로그인한 계정별로 따로 저장돼요. "
-        f"주소지를 저장한 웹 계정의 사용자 정보에 웍스 ID를 연결해 달라고 관리자에게 요청해 주세요{_works_id_hint(works_user_id)}. {tail}"
-    )
-
-
-def _unlinked_message(works_user_id: str) -> str:
-    return (
-        "웹 계정과 웍스 계정이 연결돼 있지 않아 저장된 주소지를 불러올 수 없어요. "
-        "웍스 이름과 똑같은 웹 계정도 찾지 못했어요. "
-        f"관리자에게 사용자 정보의 웍스 ID 연결을 요청해 주세요{_works_id_hint(works_user_id)}. 지금은 주소를 직접 보내 주세요."
-    )
-
-
-def list_saved(works_user_id: str, works_name: str = "") -> SavedLookup:
-    """내 저장된 주소지 별칭 목록(읽기 전용)."""
-    web_id = web_user_id_for_works(works_user_id, works_name)
-    if web_id is None:
-        return SavedLookup(status="unlinked", message=_unlinked_message(works_user_id))
-    rows = _saved_rows(web_id)
+def list_saved() -> SavedLookup:
+    """저장된 주소지 별칭 목록(읽기 전용, 전 직원 공용)."""
+    rows = _saved_rows()
     if not rows:
         return SavedLookup(
             status="empty",
-            message=_empty_message(web_id, works_user_id, "이 계정으로 웹 회수신청 화면에서 '해당 정보 저장하기'로 먼저 저장해 주세요."),
+            message="저장된 주소지가 없어요. 웹의 '저장된 주소지' 화면에서 먼저 등록해 주세요.",
         )
-    return SavedLookup(status="ok", labels=[row["label"] for row in rows], fields={"items": rows})
+    return SavedLookup(status="ok", labels=[_shown_label(row, rows) for row in rows], fields={"items": rows})
 
 
-def load_saved(works_user_id: str, wanted: str, works_name: str = "") -> SavedLookup:
-    """별칭으로 내 저장된 주소지를 찾는다. 정확히 같은 별칭을 우선하고, 없으면 하나로 정해질 때만 부분 일치를 쓴다."""
-    web_id = web_user_id_for_works(works_user_id, works_name)
-    if web_id is None:
-        return SavedLookup(status="unlinked", message=_unlinked_message(works_user_id))
-    rows = _saved_rows(web_id)
+def load_saved(wanted: str) -> SavedLookup:
+    """별칭으로 저장된 주소지를 찾는다. 정확히 같은 별칭을 우선하고, 없으면 하나로 정해질 때만 부분 일치를 쓴다."""
+    rows = _saved_rows()
     if not rows:
-        return SavedLookup(status="empty", message=_empty_message(web_id, works_user_id, "지금은 주소를 직접 보내 주세요."))
+        return SavedLookup(status="empty", message="저장된 주소지가 없어요. 지금은 주소를 직접 보내 주세요.")
     key = _label_key(wanted)
-    labels = [row["label"] for row in rows][:MAX_LISTED_LABELS]
+    labels = [_shown_label(row, rows) for row in rows][:MAX_LISTED_LABELS]
     exact = [row for row in rows if _label_key(row["label"]) == key]
     pool = exact or [
         row for row in rows if key and (key in _label_key(row["label"]) or _label_key(row["label"]) in key)
@@ -374,10 +304,11 @@ def load_saved(works_user_id: str, wanted: str, works_name: str = "") -> SavedLo
             fields={name: row[name] for name in SAVED_FIELD_KEYS if row.get(name)},
         )
     if pool:
+        shown = [_shown_label(row, rows) for row in pool][:MAX_LISTED_LABELS]
         return SavedLookup(
             status="ambiguous",
-            labels=[row["label"] for row in pool][:MAX_LISTED_LABELS],
-            message=f"'{wanted}'와 비슷한 저장된 주소지가 여러 개예요: " + ", ".join(row["label"] for row in pool[:MAX_LISTED_LABELS]),
+            labels=shown,
+            message=f"'{wanted}'와 비슷한 저장된 주소지가 여러 개예요: " + ", ".join(shown) + ". 하나만 골라 말해 주세요.",
         )
     return SavedLookup(
         status="none",

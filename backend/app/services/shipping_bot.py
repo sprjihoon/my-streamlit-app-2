@@ -24,6 +24,7 @@ from backend.app.config import settings
 from backend.app.services import shipping_domestic, shipping_pickup
 from backend.app.services.conversation_state import get_conversation_manager
 from backend.app.services.naver_works import get_shipping_works_client
+from logic.db import get_connection
 from backend.app.services.shipping_nlu import (
     ACTION_CANCEL,
     ACTION_CLARIFY,
@@ -32,6 +33,7 @@ from backend.app.services.shipping_nlu import (
     ACTION_HELP,
     ACTION_LIST_SAVED,
     ACTION_PROVIDE,
+    ACTION_UNKNOWN,
     DOMAIN_DOMESTIC,
     DOMAIN_LABELS,
     DOMAIN_NONE,
@@ -64,7 +66,30 @@ _TRAIL = re.compile(r"[\s?!.？！。,，．․｡…·•~～、]+$")
 _START = frozenset(("시작하기", "시작", "처음", "안녕", "안녕하세요", "하이", "메뉴"))
 _HELP = frozenset((
     "기능설명", "기능", "도움말", "도움", "사용법", "사용법알려줘", "뭐할수있어", "뭐할수있어요", "뭘할수있어", "헬프",
+    "명령어", "명령어보기", "모드설명", "사용법알려주세요",
 ))
+# 작업일지봇처럼 모드를 분명히 시작·종료·확인하는 짧은 명령. 업무 문장은 건드리지 않고 이 문구와 정확히 같을 때만 쓴다.
+_MODE_START = {
+    DOMAIN_DOMESTIC: frozenset((
+        "택배모드", "택배모드시작", "택배접수모드", "택배접수모드시작", "택배시작", "택배접수시작",
+        "출고모드", "출고모드시작", "국내출고모드", "국내출고모드시작", "국내출고시작", "국내모드시작",
+    )),
+    DOMAIN_RETURN: frozenset((
+        "회수모드", "회수모드시작", "회수신청모드", "회수신청모드시작", "회수시작", "회수신청시작",
+    )),
+    DOMAIN_OVERSEAS: frozenset((
+        "해외모드", "해외모드시작", "해외배송모드", "해외배송모드시작", "해외시작", "해외배송시작",
+    )),
+}
+_MODE_END = frozenset(("모드종료", "종료", "끝", "모드끝", "모드해제", "모드그만", "모드끝내기"))
+_MODE_STATUS = frozenset(("현재모드", "모드확인", "모드", "지금모드", "지금무슨모드"))
+MODE_LABELS = {DOMAIN_DOMESTIC: "택배모드", DOMAIN_RETURN: "회수모드", DOMAIN_OVERSEAS: "해외모드"}
+MODE_START_WORDS = {DOMAIN_DOMESTIC: "택배모드 시작", DOMAIN_RETURN: "회수모드 시작", DOMAIN_OVERSEAS: "해외모드 시작"}
+_MODE_HINTS = {
+    DOMAIN_DOMESTIC: "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 서울시 강남구 …",
+    DOMAIN_RETURN: "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 대구시 동구 …\n상세주소: 3층",
+    DOMAIN_OVERSEAS: "국가: 미국\n받는분: John Smith\n주소: 123 Main St, New York\n품명: T-shirt\n무게: 1.5kg",
+}
 _CANCEL = frozenset(("취소", "그만", "처음부터", "초기화", "리셋", "다시", "취소할게", "그만할게"))
 _YES = frozenset(("확인", "네", "넵", "예", "응", "어", "맞아", "맞아요", "그래", "좋아", "ㅇㅇ", "ㅇ", "접수", "접수해줘", "접수해"))
 _NO = frozenset(("아니", "아니요", "아냐", "아니야", "ㄴㄴ", "노"))
@@ -143,6 +168,139 @@ def clear_draft(user_id: str, scoped: str) -> None:
 
 
 # ─────────────────────────────────────
+# 모드 (작업일지봇의 '○○모드 시작 / 모드종료 / 현재모드 / 기능설명'과 같은 방식)
+# ─────────────────────────────────────
+
+
+def _ensure_mode_table() -> None:
+    with get_connection() as con:
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS shipping_bot_modes (
+                user_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                updated_at TEXT,
+                PRIMARY KEY (user_id, scope)
+            )
+            """
+        )
+        con.commit()
+
+
+def get_mode(user_id: str, scoped: str) -> str:
+    """현재 모드의 업무. 모드가 없으면 DOMAIN_NONE(기본상태)."""
+    try:
+        _ensure_mode_table()
+        with get_connection() as con:
+            row = con.execute(
+                "SELECT domain FROM shipping_bot_modes WHERE user_id = ? AND scope = ?", (user_id, scoped)
+            ).fetchone()
+    except Exception:
+        logger.warning("shipping bot mode read failed")
+        return DOMAIN_NONE
+    domain = row[0] if row else DOMAIN_NONE
+    return domain if domain in WORK_DOMAINS else DOMAIN_NONE
+
+
+def set_mode(user_id: str, scoped: str, domain: str) -> None:
+    _ensure_mode_table()
+    with get_connection() as con:
+        if domain in WORK_DOMAINS:
+            con.execute(
+                """
+                INSERT INTO shipping_bot_modes (user_id, scope, domain, updated_at) VALUES (?, ?, ?, datetime('now'))
+                ON CONFLICT(user_id, scope) DO UPDATE SET domain = excluded.domain, updated_at = excluded.updated_at
+                """,
+                (user_id, scoped, domain),
+            )
+        else:
+            con.execute("DELETE FROM shipping_bot_modes WHERE user_id = ? AND scope = ?", (user_id, scoped))
+        con.commit()
+
+
+def parse_mode_command(compact: str) -> Optional[Dict[str, Any]]:
+    """'택배모드 시작', '모드종료', '현재모드'처럼 짧고 분명한 명령만 코드가 확정한다."""
+    for domain, words in _MODE_START.items():
+        if compact in words:
+            return {"action": "start", "domain": domain}
+    if compact in _MODE_END:
+        return {"action": "end"}
+    if compact in _MODE_STATUS:
+        return {"action": "status"}
+    return None
+
+
+def mode_guide() -> str:
+    return (
+        "모드를 정하면 업무 이름을 매번 말하지 않고 바로 내용을 보내면 돼요.\n"
+        f"• {MODE_START_WORDS[DOMAIN_DOMESTIC]} (국내출고·택배접수)\n"
+        f"• {MODE_START_WORDS[DOMAIN_RETURN]}\n"
+        f"• {MODE_START_WORDS[DOMAIN_OVERSEAS]}\n"
+        "• 현재모드 (지금 모드 확인)\n"
+        "• 모드종료 (진행 중인 접수도 함께 취소)\n"
+        "• 기능설명 (사용법)"
+    )
+
+
+def idle_guide() -> str:
+    return "사용할 모드를 선택해주세요.\n" + mode_guide()
+
+
+def apply_mode_command(user_id: str, scoped: str, command: Dict[str, Any], draft_domain: str) -> str:
+    action = command.get("action")
+    current = get_mode(user_id, scoped)
+    if action == "start":
+        domain = command["domain"]
+        had_other = draft_domain in WORK_DOMAINS
+        clear_draft(user_id, scoped)  # 새 모드는 깨끗한 상태에서 시작한다.
+        set_mode(user_id, scoped, domain)
+        lines = [f"{MODE_LABELS[domain]}를 시작했어요."]
+        if had_other:
+            lines.append(f"진행 중이던 {DOMAIN_LABELS[draft_domain]} 접수는 취소했어요.")
+        lines.append(f"이제 {DOMAIN_LABELS[domain]} 내용을 바로 보내 주세요. 예)\n{_MODE_HINTS[domain]}")
+        lines.append("끝낼 때는 '모드종료', 사용법은 '기능설명'이라고 보내 주세요.")
+        return "\n".join(lines)
+    if action == "end":
+        if current == DOMAIN_NONE and draft_domain not in WORK_DOMAINS:
+            return "이미 기본상태입니다. " + idle_guide()
+        clear_draft(user_id, scoped)
+        set_mode(user_id, scoped, DOMAIN_NONE)
+        cancelled = f" 진행 중이던 {DOMAIN_LABELS[draft_domain]} 접수는 취소했어요." if draft_domain in WORK_DOMAINS else ""
+        label = f"{MODE_LABELS[current]}를 종료했어요." if current in MODE_LABELS else "모드를 종료했어요."
+        return label + cancelled + "\n" + idle_guide()
+    # status
+    if current == DOMAIN_NONE:
+        draft_line = f"\n진행 중인 접수: {DOMAIN_LABELS[draft_domain]}" if draft_domain in WORK_DOMAINS else ""
+        return "지금은 기본상태예요." + draft_line + "\n" + mode_guide()
+    draft_line = (
+        f"진행 중인 접수: {DOMAIN_LABELS[draft_domain]}" if draft_domain in WORK_DOMAINS else "진행 중인 접수는 없어요."
+    )
+    return f"지금은 {MODE_LABELS[current]}입니다. {draft_line}\n끝내려면 '모드종료', 사용법은 '기능설명'이라고 보내 주세요."
+
+
+def _bend_to_mode(intent: ShippingIntent, mode_domain: str, draft_domain: str) -> Any:
+    """모드 안에서는 업무 이름 없이 보낸 내용도 그 모드의 업무로 받는다. 다른 업무를 새로 시작하려는 말은 막고 안내한다."""
+    if intent.action == ACTION_CREATE and intent.domain in WORK_DOMAINS and intent.domain != mode_domain:
+        return (
+            f"지금은 {MODE_LABELS[mode_domain]}예요. {DOMAIN_LABELS[intent.domain]}은 "
+            f"'{MODE_START_WORDS[intent.domain]}'을 보내거나, '모드종료' 후에 시작해 주세요."
+        )
+    if intent.action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain != mode_domain:
+        intent.domain = mode_domain
+    elif intent.action in (ACTION_CLARIFY, ACTION_UNKNOWN):
+        if intent.fields:
+            intent.action = ACTION_PROVIDE
+            intent.domain = mode_domain
+        elif draft_domain not in WORK_DOMAINS:
+            return (
+                f"{MODE_LABELS[mode_domain]}예요. {DOMAIN_LABELS[mode_domain]} 내용을 아래처럼 보내 주세요.\n"
+                f"{_MODE_HINTS[mode_domain]}\n끝내려면 '모드종료', 사용법은 '기능설명'이라고 보내 주세요."
+            )
+    return intent
+
+
+# ─────────────────────────────────────
 # 응답 문구
 # ─────────────────────────────────────
 
@@ -153,7 +311,8 @@ def greeting() -> str:
         "• 택배접수 (국내출고)\n"
         "• 회수신청\n"
         "• 해외배송\n\n"
-        "접수 중에 '취소'라고 보내면 처음부터 다시 시작해요. 자세한 방법은 '기능설명'이라고 보내 주세요."
+        + mode_guide()
+        + "\n\n접수 중에 '취소'라고 보내면 처음부터 다시 시작해요."
     )
 
 
@@ -181,8 +340,8 @@ _HELP_BODY = {
         f"{shipping_pickup.DEFAULT_BOX_LABEL} 박스 1개로 접수해요. 회수일은 평일 기준 오늘 이후 {PICKUP_MAX_DAYS}일 이내예요.\n"
         "박스규격은 극소, 극소형, 소형, 중형, 대형, 특대형 중에서 골라요. 박스 1개당 송장 1장이고, "
         f"한 번에 {shipping_pickup.MAX_BOXES}장까지예요. 상세주소(동·호수, 층)는 꼭 필요해요.\n"
-        "웹에서 저장해 둔 주소지는 '본사에서 회수 신청할게'처럼 별칭으로 불러와요. '저장된 주소지 보여줘'라고 하면 목록을 알려 드려요. "
-        "(웹 계정과 웍스가 연결돼 있어야 해요.)\n"
+        "웹에 저장해 둔 주소지는 직원 모두가 함께 써요. '본사에서 회수 신청할게'처럼 별칭으로 불러오고, "
+        "'저장된 주소지 보여줘'라고 하면 목록을 알려 드려요.\n"
         "우편번호는 주소에서 찾아 보고, 못 찾으면 물어볼게요. 내용을 보여 드리면 '네'라고 보내 주세요. "
         "수거 송장번호는 접수가 끝나면 바로 알려 드려요."
     ),
@@ -201,6 +360,8 @@ def render_help(topic: str = "all") -> str:
     return (
         "배송봇은 세 가지 접수를 도와요.\n\n"
         + "\n\n".join(_HELP_BODY[d] for d in WORK_DOMAINS)
+        + "\n\n[모드]\n"
+        + mode_guide()
         + "\n\n접수 중에는 '취소'로 처음부터 다시 시작할 수 있어요."
     )
 
@@ -547,7 +708,10 @@ def render_pickup_failure(result: "shipping_pickup.SubmitResult") -> str:
 
 
 def default_clarification() -> str:
-    return "어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청, 해외배송 중에서 말씀해 주세요."
+    return (
+        "어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청, 해외배송 중에서 말씀해 주세요.\n"
+        "모드로 시작하려면 '택배모드 시작', '회수모드 시작', '해외모드 시작'이라고 보내도 돼요."
+    )
 
 
 # ─────────────────────────────────────
@@ -589,7 +753,12 @@ async def handle_text(
 
     # 초안은 서버가 들고 있다. GPT에는 필드 이름만 주고, 연락처·주소가 담긴 대화 이력은
     # GPT에 보내지도, DB에 쌓지도 않는다. 중복 이벤트 방지용 응답만 남긴다.
-    context = collect_context(text, draft_domain=draft_domain, fields=draft_fields)
+    mode_domain = get_mode(user_id, scoped)
+    context = collect_context(
+        text,
+        draft_domain=draft_domain if draft_domain in WORK_DOMAINS else mode_domain,
+        fields=draft_fields,
+    )
 
     reply = await _decide_reply(user_id, scoped, text, context, draft, user_name)
 
@@ -706,9 +875,18 @@ async def _decide_reply(
     compact = _compact(text)
 
     # 1) 결정적 게이트: 결과가 명확한 명령은 GPT보다 먼저 코드가 처리한다.
+    mode_command = parse_mode_command(compact)
+    if mode_command:
+        return apply_mode_command(user_id, scoped, mode_command, draft_domain)
+    mode_domain = get_mode(user_id, scoped)
     if compact in _START:
         return greeting()
     if compact in _HELP:
+        if mode_domain in WORK_DOMAINS:
+            return (
+                f"[{MODE_LABELS[mode_domain]}]\n{_HELP_BODY[mode_domain]}\n\n"
+                "끝내려면 '모드종료', 지금 모드는 '현재모드'로 확인해요.\n\n" + mode_guide()
+            )
         return render_help("all")
     if compact in _CANCEL:
         if draft_domain in WORK_DOMAINS:
@@ -732,6 +910,11 @@ async def _decide_reply(
 
     # 2) GPT 해석 (실패하면 결정적 fallback)
     intent = await interpret_or_fallback(text, context)
+    if mode_domain in WORK_DOMAINS:
+        bent = _bend_to_mode(intent, mode_domain, draft_domain)
+        if isinstance(bent, str):
+            return bent
+        intent = bent
     return await _apply_intent(user_id, scoped, text, intent, draft, user_name)
 
 
@@ -762,8 +945,7 @@ async def _apply_intent(
         return default_clarification()
 
     if action == ACTION_LIST_SAVED:
-        works_name = (user_name or "").strip() or await _lookup_user_name(user_id)
-        lookup = await asyncio.to_thread(shipping_pickup.list_saved, user_id, works_name)
+        lookup = await asyncio.to_thread(shipping_pickup.list_saved)
         return render_saved_list(lookup)
 
     if action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain in WORK_DOMAINS:
@@ -786,8 +968,7 @@ async def _apply_intent(
         notes: List[str] = []
         wanted_label = explicit.pop("saved_label", None)
         if intent.domain == DOMAIN_RETURN and wanted_label:
-            works_name = (user_name or "").strip() or await _lookup_user_name(user_id)
-            lookup = await asyncio.to_thread(shipping_pickup.load_saved, user_id, str(wanted_label), works_name)
+            lookup = await asyncio.to_thread(shipping_pickup.load_saved, str(wanted_label))
             if lookup.status == "ok":
                 saved_fields = dict(lookup.fields)
                 if "addr1" in explicit:

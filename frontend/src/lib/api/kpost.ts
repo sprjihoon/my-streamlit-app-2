@@ -205,6 +205,11 @@ export interface SavedRecipient {
   addr1: string;
   addr2: string;
   created_at: string;
+  /** 등록한 사람 이름(저장된 주소지는 직원 모두가 함께 쓴다). */
+  owner_name?: string;
+  mine?: boolean;
+  /** 수정·삭제 권한(등록자 또는 관리자). 없으면 허용으로 본다. */
+  can_edit?: boolean;
 }
 
 export interface SavedRecipientPayload {

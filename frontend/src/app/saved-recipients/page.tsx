@@ -180,7 +180,7 @@ export default function SavedRecipientsPage() {
     <div>
       <PageHeader
         title="저장된 주소지"
-        subtitle="자주 사용하는 수취인 정보를 저장하고 관리합니다."
+        subtitle="자주 사용하는 수취인 정보를 저장합니다. 직원 모두가 함께 쓰며, 수정·삭제는 등록한 사람이나 관리자만 할 수 있습니다."
       />
 
       {error && <Alert type="error">{error}</Alert>}
@@ -295,7 +295,14 @@ export default function SavedRecipientsPage() {
                 }}
               >
                 <div style={{ flex: 1 }}>
-                  <h4 style={{ marginBottom: '0.5rem' }}>{r.label}</h4>
+                  <h4 style={{ marginBottom: '0.5rem' }}>
+                    {r.label}
+                    {r.owner_name && (
+                      <span className="text-muted" style={{ fontSize: '0.8rem', fontWeight: 400, marginLeft: '0.5rem' }}>
+                        등록: {r.owner_name}
+                      </span>
+                    )}
+                  </h4>
                   <div className="text-muted" style={{ fontSize: '0.9rem' }}>
                     <div>{r.recipient_name} · {r.recipient_phone}</div>
                     <div>
@@ -303,7 +310,7 @@ export default function SavedRecipientsPage() {
                     </div>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <div style={{ display: r.can_edit === false ? 'none' : 'flex', gap: '0.5rem' }}>
                   <button
                     type="button"
                     className="btn btn-primary"

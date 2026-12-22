@@ -434,29 +434,62 @@ def test_saved_recipient_alias_crud_and_autofill_fields(isolated_runtime):
     assert list_saved_recipients(token)["items"] == []
 
 
-def test_saved_recipient_isolated_by_user(isolated_runtime):
+def test_saved_recipients_are_shared_but_edit_is_owner_or_admin_only(isolated_runtime):
     token_a = _seed_user(isolated_runtime["db"], token="tok-a")
     with sqlite3.connect(isolated_runtime["db"]) as con:
         con.execute(
             "INSERT INTO users (username, password_hash, nickname, is_admin, department) VALUES (?,?,?,?,?)",
             ("other", "x", "다른담당", 0, "물류팀"),
         )
+        con.execute(
+            "INSERT INTO users (username, password_hash, nickname, is_admin, department) VALUES (?,?,?,?,?)",
+            ("boss", "x", "관리자님", 1, "관리"),
+        )
         con.execute("INSERT INTO sessions (token, user_id) VALUES (?, 2)", ("tok-b",))
+        con.execute("INSERT INTO sessions (token, user_id) VALUES (?, 3)", ("tok-admin",))
         con.commit()
 
-    save_recipient(_saved_req(label="A창고"), token_a)
-    assert list_saved_recipients("tok-b")["items"] == []
-    other = save_recipient(_saved_req(label="B창고"), "tok-b")
-    assert [row["label"] for row in list_saved_recipients(token_a)["items"]] == ["A창고"]
+    mine = save_recipient(_saved_req(label="A창고"), token_a)
+    # 다른 직원도 같은 목록을 본다(대신 접수해 줄 수 있어야 하므로).
+    seen = list_saved_recipients("tok-b")["items"]
+    assert [row["label"] for row in seen] == ["A창고"]
+    assert seen[0]["mine"] is False and seen[0]["can_edit"] is False and seen[0]["owner_name"]
+    assert list_saved_recipients(token_a)["items"][0]["mine"] is True
 
+    # 별칭은 모두가 함께 쓰므로 다른 사람이 쓰는 별칭으로는 저장할 수 없다.
+    try:
+        save_recipient(_saved_req(label="a창고"), "tok-b")
+        raise AssertionError("label taken by someone else should fail")
+    except HTTPException as exc:
+        assert exc.status_code == 400 and "다른 사용자" in str(exc.detail)
+
+    other = save_recipient(_saved_req(label="B창고"), "tok-b")
+    assert [row["label"] for row in list_saved_recipients(token_a)["items"]] == ["A창고", "B창고"]
+
+    # 다른 사람 것은 수정·삭제 불가, 자기 것은 가능.
     try:
         update_saved_recipient(other["id"], _saved_req(label="침범"), token_a)
         raise AssertionError("other user update should fail")
     except HTTPException as exc:
         assert exc.status_code == 403
-
     try:
         delete_saved_recipient(other["id"], token_a)
         raise AssertionError("other user delete should fail")
     except HTTPException as exc:
         assert exc.status_code == 403
+    try:
+        update_saved_recipient(mine["id"], _saved_req(label="B창고"), "tok-b")
+        raise AssertionError("other user update should fail")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+    # 수정 때도 남이 쓰는 별칭으로 바꿀 수 없다.
+    try:
+        update_saved_recipient(mine["id"], _saved_req(label="B창고"), token_a)
+        raise AssertionError("label taken by someone else should fail on update")
+    except HTTPException as exc:
+        assert exc.status_code == 400
+
+    # 관리자는 누구 것이든 수정·삭제할 수 있고, 소유자는 그대로 남는다.
+    assert update_saved_recipient(other["id"], _saved_req(label="B창고2"), "tok-admin")["label"] == "B창고2"
+    assert delete_saved_recipient(other["id"], "tok-admin")["success"] is True
+    assert [row["label"] for row in list_saved_recipients("tok-b")["items"]] == ["A창고"]
