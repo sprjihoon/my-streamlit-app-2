@@ -107,6 +107,10 @@ _NO = frozenset(("아니", "아니요", "아냐", "아니야", "ㄴㄴ", "노"))
 _NOTES_CLEAR = frozenset((
     "메모삭제", "메모지워", "메모지워줘", "메모없음", "메모없애줘", "수거메모삭제", "수거메모지워줘", "수거메모없음",
 ))
+# 기간 접수를 하루 접수로 되돌린다(종료일을 비운다). 값이 아닌 '비우기'는 GPT가 표현할 수 없어 코드가 처리한다.
+_RANGE_CLEAR = frozenset((
+    "종료일삭제", "종료일지워", "종료일지워줘", "종료일없음", "기간삭제", "기간해제", "기간취소", "하루만", "하루만접수", "하루만해줘",
+))
 _SENDER_RESET = frozenset((
     "보내는분기본", "보내는분기본값", "보내는분기본으로", "보내는분원래대로", "보내는분업체기본", "보내는분업체기본값",
     "보내는분초기화", "보내는분리셋", "보내는사람기본", "보내는사람기본값", "보내는사람원래대로",
@@ -118,6 +122,7 @@ REJECT_HINTS = {
     "sender_phone": "보내는 분 연락처는 숫자 9~11자리로 보내 주세요.",
     "sender_zipcode": "보내는 분 우편번호는 숫자 5자리로 보내 주세요.",
     "pickup_date": f"회수일은 오늘부터 {PICKUP_MAX_DAYS}일 이내 날짜로 보내 주세요.",
+    "pickup_date_end": f"회수 종료일은 오늘부터 {PICKUP_MAX_DAYS}일 이내 날짜로 보내 주세요.",
     "goods_qty": "수량은 1~999 사이 숫자로 보내 주세요.",
     "box_quantity": "박스 수는 1~20 사이 숫자로 보내 주세요.",
     "box_size": "박스 규격은 극소, 극소형, 소형, 중형, 대형, 특대형 중에서 골라 주세요.",
@@ -353,6 +358,11 @@ _HELP_BODY = {
         "회수일: 내일\n품명: 반품 상품\n박스규격: 중형\n박스: 2\n메모: 오전 방문 부탁\n"
         f"회수일·품명·박스규격·박스 수·메모는 말하지 않으면 다음 영업일, {shipping_pickup.DEFAULT_GOODS_NAME}, "
         f"{shipping_pickup.DEFAULT_BOX_LABEL} 박스 1개로 접수해요. 회수일은 평일 기준 오늘 이후 {PICKUP_MAX_DAYS}일 이내예요.\n"
+        "주말·공휴일을 고르면 이유와 가까운 수거 가능일을 알려 드려요. "
+        "기간으로도 접수할 수 있어요. '회수일: 12/28, 회수종료일: 1/5'(또는 '12/28부터 1/5까지')라고 보내면 "
+        "평일마다 한 건씩 접수하고(하루 박스 수는 '박스'로), 휴무일은 건너뛰어요. 한 번에 "
+        f"{shipping_pickup.MAX_RANGE_DAYS}일·송장 {shipping_pickup.MAX_RANGE_INVOICES}장까지예요. "
+        "기간을 하루로 되돌리려면 '하루만'이라고 보내세요.\n"
         "박스규격은 극소, 극소형, 소형, 중형, 대형, 특대형 중에서 골라요. 박스 1개당 송장 1장이고, "
         f"한 번에 {shipping_pickup.MAX_BOXES}장까지예요. 상세주소(동·호수, 층)는 꼭 필요해요.\n"
         "웹에 저장해 둔 주소지는 직원 모두가 함께 써요. '본사에서 회수 신청할게'처럼 별칭으로 불러오고, "
@@ -589,8 +599,18 @@ def render_pickup_summary(prepared: "shipping_pickup.Prepared") -> str:
     ):
         if fields.get(key) not in (None, ""):
             lines.append(f"• {label}: {fields[key]}")
-    if prepared.pickup_date:
+    boxes = shipping_pickup.box_count(fields)
+    if prepared.is_range:
+        days = prepared.pickup_dates
+        fmt = shipping_pickup.fmt_day
+        lines.append(f"• 수거일: {fmt(days[0])} ~ {fmt(days[-1])} 중 {len(days)}일 (날짜마다 따로 접수)")
+        lines.append("  " + ", ".join(fmt(day) for day in days))
+    elif prepared.pickup_date:
         lines.append(f"• 수거일: {prepared.pickup_date}" + (" (기본: 다음 영업일)" if prepared.date_defaulted else ""))
+    if prepared.skipped and prepared.pickup_dates:
+        lines.append(
+            "• 건너뛴 날: " + ", ".join(f"{shipping_pickup.fmt_day(day)} {reason}" for day, reason in prepared.skipped)
+        )
     goods = str(fields.get("goods_name") or "").strip()
     lines.append(f"• 품명: {goods or shipping_pickup.DEFAULT_GOODS_NAME + ' (기본)'}")
     spec = shipping_pickup.box_spec(fields)
@@ -598,8 +618,11 @@ def render_pickup_summary(prepared: "shipping_pickup.Prepared") -> str:
     lines.append(
         f"• 박스 규격: {spec['label']} ({spec['weight']}kg · {spec['volume']}cm)" + ("" if size_given else " (기본)")
     )
-    boxes = shipping_pickup.box_count(fields)
-    lines.append(f"• 박스 수: {boxes}개 → 수거 송장 {boxes}장" if boxes > 1 else "• 박스 수: 1개 (기본)")
+    if prepared.is_range:
+        days_n = len(prepared.pickup_dates)
+        lines.append(f"• 박스 수: 하루 {boxes}개 × {days_n}일 → 수거 송장 {boxes * days_n}장")
+    else:
+        lines.append(f"• 박스 수: {boxes}개 → 수거 송장 {boxes}장" if boxes > 1 else "• 박스 수: 1개 (기본)")
     if fields.get("notes"):
         lines.append(f"• 수거 메모: {fields['notes']}")
     return "\n".join(lines)
@@ -636,7 +659,7 @@ def render_pickup_status(
         if "addr2" in missing:
             lines.append("상세주소(동·호수, 층)를 알려 주세요. 우체국 수거에 꼭 필요해요. (예: 상세주소: 3층)")
         if "pickup_date" in missing:
-            lines.append("수거일을 다시 알려 주세요. (예: 회수일: 내일)")
+            lines.append("수거일을 다시 알려 주세요. (예: 회수일: 내일 / 기간이면 회수일: 12/28, 회수종료일: 1/5)")
         shown = {"addr1": "주소(상세주소 포함)", "recipient_name": "받는 분(수거지 고객)"}
         names = ", ".join(
             shown.get(key) or FIELD_LABELS[key]
@@ -675,7 +698,45 @@ def render_saved_list(lookup: "shipping_pickup.SavedLookup") -> str:
     return "\n".join(lines)
 
 
+def render_pickup_range_done(fields: Dict[str, Any], result: "shipping_pickup.SubmitResult") -> str:
+    fmt = shipping_pickup.fmt_day
+    done_days = len(result.by_day)
+    lines = []
+    if result.failed_day:
+        lines.append(f"{result.days_requested}일 중 {done_days}일만 접수됐어요. (송장 {len(result.tracking_nos)}장)")
+    elif result.duplicate:
+        lines.append("같은 수거일·연락처로 이미 접수된 건이라 새로 접수하지 않았어요. 기존 송장을 알려 드릴게요.")
+    else:
+        lines.append(f"회수신청 접수를 마쳤어요. ({done_days}일, 송장 {len(result.tracking_nos)}장)")
+    lines.append(f"• 수거지 고객: {fields.get('recipient_name', '')}")
+    lines.append("• 수거일별 송장번호:")
+    for day, numbers in result.by_day.items():
+        mark = " (이미 접수돼 있던 날)" if day in result.duplicate_days and not result.duplicate else ""
+        lines.append(f"  {fmt(day)}: {', '.join(numbers)}{mark}")
+    if result.skipped:
+        lines.append("• 건너뛴 날: " + ", ".join(f"{fmt(day)} {reason}" for day, reason in result.skipped))
+    price = _won(result.price)
+    if price and price != "0원":
+        lines.append(f"• 요금: 송장 1장당 {price}")
+    if result.failed_day:
+        lines.append(
+            f"\n{fmt(result.failed_day)}부터는 접수되지 않았어요. {result.failed_message}\n"
+            "같은 내용에서 '네'를 다시 보내면 남은 날짜만 접수해요(이미 접수된 날은 건너뛰어요). "
+            "그만두려면 '취소'라고 보내 주세요."
+        )
+        if result.uncertain:
+            lines.append(
+                f"마지막 날짜는 우체국에 접수됐을 수 있어요. 먼저 접수목록에서 확인해 주세요: {shipping_pickup.web_link()}"
+            )
+    lines.append("\n우체국이 수거일마다 방문해서 가져가요. 상태 확인·취소는 접수목록에서 하세요.")
+    lines.append(shipping_pickup.web_link())
+    lines.append("\n접수목록에는 '봇' 접수로 남았어요. 방금 접수한 건을 취소하려면 '직전 접수 취소'라고 보내 주세요.")
+    return "\n".join(lines)
+
+
 def render_pickup_done(fields: Dict[str, Any], result: "shipping_pickup.SubmitResult") -> str:
+    if result.days_requested > 1 or len(result.by_day) > 1:
+        return render_pickup_range_done(fields, result)
     count = len(result.tracking_nos) or 1
     lines = []
     if result.duplicate:
@@ -692,6 +753,8 @@ def render_pickup_done(fields: Dict[str, Any], result: "shipping_pickup.SubmitRe
     lines.append(f"• 수거지 고객: {fields.get('recipient_name', '')}")
     if result.pickup_date:
         lines.append(f"• 수거일: {result.pickup_date}")
+    if result.skipped:
+        lines.append("• 건너뛴 날: " + ", ".join(f"{shipping_pickup.fmt_day(day)} {reason}" for day, reason in result.skipped))
     if len(result.tracking_nos) == 1:
         lines.append(f"• 수거 송장번호: {result.tracking_nos[0]}")
     elif result.tracking_nos:
@@ -843,7 +906,9 @@ async def _confirm_pickup(
     result = await asyncio.to_thread(shipping_pickup.submit, prepared.fields, actor_name=actor)
     if not result.ok:
         return render_pickup_failure(result)
-    clear_draft(user_id, scoped)
+    # 기간 접수가 중간에 멈췄으면 초안을 남겨 둔다. 다시 '네'를 보내면 이미 접수된 날은 건너뛰고 남은 날만 접수한다.
+    if not result.failed_day:
+        clear_draft(user_id, scoped)
     if not result.duplicate:  # 이미 있던 접수를 돌려준 경우는 '직전 접수'가 아니다.
         shipping_cancel.record_last_order(user_id, scoped, shipping_cancel.KIND_PICKUP, list(result.tracking_nos))
     return render_pickup_done(prepared.fields, result)
@@ -974,6 +1039,9 @@ async def _decide_reply(
         if draft_domain == DOMAIN_RETURN:
             return await _pickup_progress(user_id, scoped, kept, [])
         return await _domestic_progress(user_id, scoped, kept, [])
+    if draft_domain == DOMAIN_RETURN and compact in _RANGE_CLEAR:
+        kept = {key: value for key, value in draft_fields.items() if key != "pickup_date_end"}
+        return await _pickup_progress(user_id, scoped, kept, [])
     if draft_domain == DOMAIN_DOMESTIC and compact in _SENDER_RESET:
         kept = {key: value for key, value in draft_fields.items() if key not in SENDER_FIELDS}
         return await _domestic_progress(user_id, scoped, kept, [])

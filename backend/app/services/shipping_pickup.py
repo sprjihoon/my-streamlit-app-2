@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from datetime import date, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -23,9 +25,13 @@ from backend.app.services.epost.client import has_epost_credentials
 from backend.app.services.epost.fields import (
     PICKUP_BOX_SIZE_MAP,
     default_ret_visit_iso,
+    nearest_pickup_days,
     normalize_phone,
     normalize_ret_visit_ymd,
+    pickup_block_reason,
+    pickup_window,
     split_pickup_address,
+    today_kst,
     validate_pickup_address_detail,
 )
 from backend.app.services.shipping_domestic import UNKNOWN_ACTOR_NAME, find_zip
@@ -38,6 +44,25 @@ DEFAULT_GOODS_NAME = "의류"
 DEFAULT_BOX_SIZE = "MICRO"
 DEFAULT_BOX_LABEL = "극소"
 MAX_BOXES = 20  # 봇에서 한 번에 접수할 수 있는 송장 수. 웹은 99장까지.
+MAX_RANGE_DAYS = 10  # 기간으로 접수할 때 한 번에 접수하는 수거일 수(날짜마다 우체국에 따로 접수한다).
+MAX_RANGE_INVOICES = 30  # 기간 접수 전체 송장 수 상한(수거일 수 × 하루 박스 수).
+_WEEKDAYS = "월화수목금토일"
+
+
+def fmt_day(iso: str) -> str:
+    """'2026-12-28' → '12/28(월)'."""
+    d = date.fromisoformat(iso)
+    return f"{d.month}/{d.day}({_WEEKDAYS[d.weekday()]})"
+
+
+def _to_iso(text: str) -> Optional[str]:
+    ymd = re.sub(r"\D", "", str(text or ""))[:8]
+    if len(ymd) != 8:
+        return None
+    try:
+        return date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:8])).isoformat()
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -48,8 +73,15 @@ class Prepared:
     missing: List[str] = field(default_factory=list)
     notices: List[str] = field(default_factory=list)
     zip_source: str = ""  # "" | "address" | "history" | "kakao"
-    pickup_date: str = ""  # 실제로 접수할 수거일(YYYY-MM-DD). 비어 있으면 아직 정하지 못한 것
+    pickup_date: str = ""  # 실제로 접수할 첫 수거일(YYYY-MM-DD). 비어 있으면 아직 정하지 못한 것
     date_defaulted: bool = False
+    # 기간 접수: 실제로 접수할 모든 수거일(하루만이면 1개)과, 기간 안에서 건너뛴 날(휴무일)과 이유
+    pickup_dates: List[str] = field(default_factory=list)
+    skipped: List[Tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def is_range(self) -> bool:
+        return len(self.pickup_dates) > 1
 
     @property
     def complete(self) -> bool:
@@ -106,18 +138,98 @@ def prepare(fields: Dict[str, Any]) -> Prepared:
                 prepared.notices.append(problem)
 
     requested = str(data.get("pickup_date") or "").strip()
-    if requested:
+    requested_end = str(data.get("pickup_date_end") or "").strip()
+    if requested_end:
+        _plan_range(prepared, data, requested, requested_end)
+    elif requested:
+        iso = _to_iso(requested)
+        reason = pickup_block_reason(iso) if iso else None
         try:
+            if reason:
+                raise _UnavailableDate(iso, reason)
             ymd = normalize_ret_visit_ymd(requested)
             prepared.pickup_date = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
+            prepared.pickup_dates = [prepared.pickup_date]
+        except _UnavailableDate as exc:
+            data.pop("pickup_date", None)
+            prepared.notices.append(_unavailable_notice(exc.iso, exc.reason))
+            prepared.missing.append("pickup_date")
         except ValueError as exc:
             data.pop("pickup_date", None)
-            prepared.notices.append(str(exc))
+            first, last = pickup_window()
+            prepared.notices.append(f"{exc} 수거는 {fmt_day(first)}부터 {fmt_day(last)}까지 신청할 수 있어요.")
             prepared.missing.append("pickup_date")
     else:
         prepared.pickup_date = default_ret_visit_iso()
+        prepared.pickup_dates = [prepared.pickup_date]
         prepared.date_defaulted = True
     return prepared
+
+
+class _UnavailableDate(ValueError):
+    def __init__(self, iso: str, reason: str) -> None:
+        super().__init__(reason)
+        self.iso = iso
+        self.reason = reason
+
+
+def _unavailable_notice(iso: str, reason: str) -> str:
+    """휴무일을 골랐을 때: 왜 안 되는지와 가장 가까운 수거 가능일을 알려 준다."""
+    before, after = nearest_pickup_days(iso)
+    text = f"{fmt_day(iso)}은 {reason}이에요. 토·일·공휴일에는 수거할 수 없어요."
+    options = [fmt_day(day) for day in (before, after) if day]
+    if options:
+        text += f" 가까운 수거 가능일은 {' 또는 '.join(options)}이에요."
+    return text
+
+
+def _plan_range(prepared: "Prepared", data: Dict[str, Any], requested: str, requested_end: str) -> None:
+    """'시작일~종료일' 기간을 수거 가능일로 풀어낸다. 주말·공휴일은 건너뛰고 건너뛴 날을 알려 준다."""
+    first, last = pickup_window()
+    start = _to_iso(requested) if requested else first
+    end = _to_iso(requested_end)
+    problem = ""
+    if not start or not end:
+        problem = "기간의 날짜 형식이 올바르지 않아요. (예: 회수일: 12/28, 회수종료일: 1/5)"
+    elif start <= today_kst().isoformat():
+        problem = f"수거 시작일은 오늘 이후여야 해요. {fmt_day(first)}부터 신청할 수 있어요."
+    elif end < start:
+        problem = f"종료일({fmt_day(end)})이 시작일({fmt_day(start)})보다 빨라요."
+    elif end > last:
+        problem = f"수거는 {fmt_day(last)}까지만 신청할 수 있어요. 종료일을 {fmt_day(last)} 이전으로 알려 주세요."
+    days: List[str] = []
+    skipped: List[Tuple[str, str]] = []
+    if not problem:
+        day = date.fromisoformat(start)
+        stop = date.fromisoformat(end)
+        while day <= stop:
+            iso = day.isoformat()
+            reason = pickup_block_reason(iso)
+            if reason:
+                skipped.append((iso, reason))
+            else:
+                days.append(iso)
+            day += timedelta(days=1)
+        boxes = box_count(data)
+        if not days:
+            problem = "그 기간에는 수거할 수 있는 평일이 없어요. 다른 기간을 알려 주세요."
+        elif len(days) > MAX_RANGE_DAYS:
+            problem = (
+                f"기간에 수거일이 {len(days)}일이에요. 한 번에 최대 {MAX_RANGE_DAYS}일까지 접수할 수 있어요. 기간을 줄여 주세요."
+            )
+        elif len(days) * boxes > MAX_RANGE_INVOICES:
+            problem = (
+                f"수거일 {len(days)}일 × 박스 {boxes}개 = 송장 {len(days) * boxes}장이에요. "
+                f"한 번에 최대 {MAX_RANGE_INVOICES}장까지 접수할 수 있어요. 기간이나 박스 수를 줄여 주세요."
+            )
+    if problem:
+        # 초안에는 시작일·종료일을 그대로 두어, 고칠 쪽만 다시 말하면 되게 한다.
+        prepared.notices.append(problem)
+        prepared.missing.append("pickup_date")
+        return
+    prepared.pickup_dates = days
+    prepared.pickup_date = days[0]
+    prepared.skipped = skipped
 
 
 # ─────────────────────────────────────
@@ -137,9 +249,16 @@ class SubmitResult:
     message: str = ""
     # True면 우체국에는 접수됐을 수 있다. 같은 내용을 바로 다시 보내지 않게 안내한다.
     uncertain: bool = False
+    # 기간 접수: 날짜별 송장번호, 건너뛴 날(휴무일), 중간에 실패한 날과 이유
+    by_day: Dict[str, List[str]] = field(default_factory=dict)
+    skipped: List[Tuple[str, str]] = field(default_factory=list)
+    failed_day: str = ""
+    failed_message: str = ""
+    days_requested: int = 1
+    duplicate_days: List[str] = field(default_factory=list)
 
 
-def build_request(prepared: Prepared) -> PickupSubmitRequest:
+def build_request(prepared: Prepared, day: str = "") -> PickupSubmitRequest:
     fields = prepared.fields
     return PickupSubmitRequest(
         recipient_name=str(fields.get("recipient_name") or ""),
@@ -147,7 +266,7 @@ def build_request(prepared: Prepared) -> PickupSubmitRequest:
         zipcode=str(fields.get("zipcode") or ""),
         addr1=str(fields.get("addr1") or ""),
         addr2=str(fields.get("addr2") or ""),
-        pickup_date=prepared.pickup_date,
+        pickup_date=day or prepared.pickup_date,
         goods_name=str(fields.get("goods_name") or "").strip() or DEFAULT_GOODS_NAME,
         box_size=box_size_code(fields),
         box_quantity=box_count(fields),
@@ -167,8 +286,52 @@ def submit(fields: Dict[str, Any], *, actor_name: str) -> SubmitResult:
     if not prepared.complete:
         return SubmitResult(ok=False, message="접수에 필요한 정보가 아직 모자라요. 내용을 다시 확인해 주세요.")
 
-    request = build_request(prepared)
     name = (actor_name or "").strip() or UNKNOWN_ACTOR_NAME
+    days = prepared.pickup_dates or [prepared.pickup_date]
+    if len(days) == 1:
+        result = _submit_one(build_request(prepared, days[0]), name)
+        result.skipped = list(prepared.skipped)
+        return result
+    return _submit_range(prepared, days, name)
+
+
+def _submit_range(prepared: Prepared, days: List[str], name: str) -> SubmitResult:
+    """수거일마다 1건씩(하루 박스 수만큼 송장) 차례로 접수한다.
+
+    날짜별 중복 방지(같은 접수자·연락처·수거일)가 이미 있으므로, 중간에 실패해 다시 '네'를 보내면
+    이미 접수된 날은 새로 접수하지 않고 남은 날만 접수한다.
+    """
+    total = SubmitResult(ok=True, days_requested=len(days), pickup_date=days[0], skipped=list(prepared.skipped))
+    total.requested = box_count(prepared.fields) * len(days)
+    duplicates = 0
+    for day in days:
+        one = _submit_one(build_request(prepared, day), name)
+        if not one.ok:
+            if not total.by_day:
+                # 첫 날부터 실패하면 아무것도 접수되지 않았다. 단일 접수와 같은 실패로 돌려준다.
+                one.skipped = list(prepared.skipped)
+                one.days_requested = len(days)
+                return one
+            total.failed_day = day
+            total.failed_message = one.message
+            total.uncertain = one.uncertain
+            break
+        total.by_day[day] = list(one.tracking_nos)
+        total.tracking_nos.extend(one.tracking_nos)
+        total.price = one.price or total.price
+        if one.duplicate:
+            duplicates += 1
+            total.duplicate_days.append(day)
+        if one.partial:
+            total.partial = True
+            total.failed_day = day
+            total.failed_message = "이 날짜는 박스 일부만 접수됐어요."
+            break
+    total.duplicate = duplicates == len(total.by_day) and bool(total.by_day)
+    return total
+
+
+def _submit_one(request: PickupSubmitRequest, name: str) -> SubmitResult:
     try:
         created = create_pickup_for(request, user_name=name, source=SOURCE_BOT)
     except HTTPException as exc:
@@ -211,7 +374,7 @@ def submit(fields: Dict[str, Any], *, actor_name: str) -> SubmitResult:
         requested=request.box_quantity,
         partial=bool(created.get("partial")),
         price=str(created.get("price") or ""),
-        pickup_date=prepared.pickup_date,
+        pickup_date=request.pickup_date,
         duplicate=bool(created.get("duplicate_guard")),
     )
 

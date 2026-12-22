@@ -29,7 +29,7 @@ KIND_LABELS = {KIND_DOMESTIC: "국내출고(택배접수)", KIND_PICKUP: "회수
 
 LAST_ORDER_TTL_SEC = 24 * 3600
 PENDING_TTL_SEC = 300
-MAX_REFS = 20
+MAX_REFS = 40  # 기간 접수(최대 30장)까지 담는다.
 _KST = timezone(timedelta(hours=9))
 
 

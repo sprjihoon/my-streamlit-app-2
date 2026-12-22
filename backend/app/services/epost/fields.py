@@ -8,6 +8,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from backend.app.services.holidays import PUBLIC_HOLIDAYS
+
 KST = ZoneInfo("Asia/Seoul")
 EPOST_PICKUP_DETAIL_MIN_LEN = 2
 EPOST_DISPLAY_CENTER_NM = "스프링풀필먼트"
@@ -24,24 +26,10 @@ EPOST_GOODS_NM_MAX_BYTES = 40
 EPOST_DELIV_MSG_MAX_BYTES = 50
 EPOST_PHONE_RE = re.compile(r"^\d{9,12}$")
 
-EPOST_PICKUP_KR_HOLIDAYS = {
-    "2026-01-01",
-    "2026-02-16",
-    "2026-02-17",
-    "2026-02-18",
-    "2026-03-01",
-    "2026-05-05",
-    "2026-05-24",
-    "2026-06-06",
-    "2026-08-15",
-    "2026-08-16",
-    "2026-09-24",
-    "2026-09-25",
-    "2026-09-26",
-    "2026-10-03",
-    "2026-10-09",
-    "2026-12-25",
-}
+# 수거 불가일(공휴일). 연월차·아르바이트 달력과 같은 목록(backend.app.services.holidays)을 쓴다.
+# 예전에는 이 파일에 2026년 날짜만 따로 적어 두어 2027년 공휴일(신정 등)이 평일로 취급됐다.
+_HOLIDAY_NAMES: dict[str, str] = dict(PUBLIC_HOLIDAYS)
+EPOST_PICKUP_KR_HOLIDAYS = set(_HOLIDAY_NAMES)
 
 EPOST_CENTER_DEFAULTS = {
     "ord_nm": EPOST_DISPLAY_CENTER_NM,
@@ -445,11 +433,48 @@ def require_phone(phone: str | None, field_label: str) -> str:
     return digits
 
 
-def is_pickup_date_unavailable(iso_date: str) -> bool:
+def pickup_block_reason(iso_date: str) -> str | None:
+    """수거할 수 없는 날이면 이유(예: '토요일', '공휴일(설날)'), 가능하면 None."""
     d = date.fromisoformat(iso_date)
-    if d.weekday() >= 5:
-        return True
-    return iso_date in EPOST_PICKUP_KR_HOLIDAYS
+    if d.weekday() == 5:
+        return "토요일"
+    if d.weekday() == 6:
+        return "일요일"
+    name = _HOLIDAY_NAMES.get(iso_date)
+    if name:
+        return f"공휴일({name})"
+    if iso_date in EPOST_PICKUP_KR_HOLIDAYS:
+        return "공휴일"
+    return None
+
+
+def is_pickup_date_unavailable(iso_date: str) -> bool:
+    return pickup_block_reason(iso_date) is not None
+
+
+def pickup_window() -> tuple[str, str]:
+    """수거 신청이 가능한 첫날과 마지막 날(ISO). 오늘은 제외, 3주 이내, 휴무일은 건너뛴 평일."""
+    first = default_ret_visit_iso()
+    d = today_kst() + timedelta(days=21)
+    while is_pickup_date_unavailable(d.isoformat()):
+        d -= timedelta(days=1)
+    return first, d.isoformat()
+
+
+def nearest_pickup_days(iso_date: str) -> tuple[str | None, str | None]:
+    """휴무일을 지정했을 때 안내할 앞·뒤로 가장 가까운 수거 가능일. 신청 가능 범위 밖이면 None."""
+    first, last = pickup_window()
+    target = date.fromisoformat(iso_date)
+    before = target - timedelta(days=1)
+    while before.isoformat() >= first and is_pickup_date_unavailable(before.isoformat()):
+        before -= timedelta(days=1)
+    after = target + timedelta(days=1)
+    while after.isoformat() <= last and is_pickup_date_unavailable(after.isoformat()):
+        after += timedelta(days=1)
+    return (
+        before.isoformat() if first <= before.isoformat() <= last else None,
+        after.isoformat() if first <= after.isoformat() <= last else None,
+    )
 
 
 def default_ret_visit_iso() -> str:
