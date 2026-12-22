@@ -1160,6 +1160,15 @@ def cancel_domestic(shipment_id: int, token: str, confirm: bool = False):
     ensure_domestic_tables()
     if not confirm:
         raise HTTPException(status_code=400, detail="확인 후에만 취소할 수 있습니다.")
+    return cancel_domestic_for(shipment_id, user_name=user["nickname"])
+
+
+def cancel_domestic_for(shipment_id: int, *, user_name: str, source: str = "") -> dict[str, Any]:
+    """국내출고 접수를 취소한다. 웹(로그인 사용자)과 배송봇이 같은 우체국 취소·상태 변경을 쓴다.
+
+    우체국이 취소를 받아 주지 않으면 DB는 바꾸지 않고 502를 낸다.
+    """
+    ensure_domestic_tables()
     item = _load_shipment(shipment_id)
     if item["status"] == "canceled":
         return {"success": True, "already": True, "message": "이미 취소된 접수입니다."}
@@ -1179,9 +1188,18 @@ def cancel_domestic(shipment_id: int, token: str, confirm: bool = False):
     with get_connection() as con:
         con.execute(
             "UPDATE domestic_shipments SET status='canceled', canceled_at=?, canceled_by=? WHERE id=?",
-            (now, user["nickname"], shipment_id),
+            (now, user_name, shipment_id),
         )
         con.commit()
+    if source:
+        add_log(
+            action_type="국내출고취소",
+            target_type="domestic_shipment",
+            target_id=str(shipment_id),
+            target_name=str(item.get("tracking_no") or item.get("order_no") or ""),
+            user_nickname=user_name,
+            details="배송봇 취소",
+        )
     return {"success": True, "message": "국내 출고 접수를 취소했습니다."}
 
 

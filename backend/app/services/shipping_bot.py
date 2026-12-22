@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import BackgroundTasks, HTTPException
 
 from backend.app.config import settings
-from backend.app.services import shipping_domestic, shipping_pickup
+from backend.app.services import shipping_cancel, shipping_domestic, shipping_pickup
 from backend.app.services.conversation_state import get_conversation_manager
 from backend.app.services.naver_works import get_shipping_works_client
 from logic.db import get_connection
@@ -81,6 +81,13 @@ _MODE_START = {
         "해외모드", "해외모드시작", "해외배송모드", "해외배송모드시작", "해외시작", "해외배송시작",
     )),
 }
+# 직전 접수 취소. '취소'만 보내면 진행 중인 초안 취소이므로, '직전/방금/마지막' 같은 말이 붙은 문장만 쓴다.
+_LAST_CANCEL = re.compile(
+    r"^(직전|방금|마지막|아까|바로전)(접수|주문|신청)?(한)?(택배|회수신청|회수|출고|거|것|건)?(을|를)?(접수)?"
+    r"(취소|철회)(요청)?(해줘|해주세요|해|할게|할게요|할래|해줄래|부탁해|부탁드려요|요)?$"
+)
+# 초안이 없을 때만 '접수취소'를 직전 접수 취소로 본다(초안이 있으면 그 초안을 취소하는 말일 수 있다).
+_LAST_CANCEL_BARE = frozenset(("접수취소", "접수취소해줘", "접수취소해주세요", "접수취소할게", "접수취소요"))
 _MODE_END = frozenset(("모드종료", "종료", "끝", "모드끝", "모드해제", "모드그만", "모드끝내기"))
 _MODE_STATUS = frozenset(("현재모드", "모드확인", "모드", "지금모드", "지금무슨모드"))
 MODE_LABELS = {DOMAIN_DOMESTIC: "택배모드", DOMAIN_RETURN: "회수모드", DOMAIN_OVERSEAS: "해외모드"}
@@ -90,7 +97,10 @@ _MODE_HINTS = {
     DOMAIN_RETURN: "받는분: 홍길동\n연락처: 010-1234-5678\n주소: 대구시 동구 …\n상세주소: 3층",
     DOMAIN_OVERSEAS: "국가: 미국\n받는분: John Smith\n주소: 123 Main St, New York\n품명: T-shirt\n무게: 1.5kg",
 }
-_CANCEL = frozenset(("취소", "그만", "처음부터", "초기화", "리셋", "다시", "취소할게", "그만할게"))
+_CANCEL = frozenset((
+    "취소", "그만", "처음부터", "초기화", "리셋", "다시", "취소할게", "그만할게",
+    "접수취소", "접수취소해줘", "접수취소할게", "접수취소해주세요",
+))
 _YES = frozenset(("확인", "네", "넵", "예", "응", "어", "맞아", "맞아요", "그래", "좋아", "ㅇㅇ", "ㅇ", "접수", "접수해줘", "접수해"))
 _NO = frozenset(("아니", "아니요", "아냐", "아니야", "ㄴㄴ", "노"))
 # 바꿔 둔 보내는 분을 업체 기본값으로 되돌린다. 값이 아닌 '비우기'는 GPT가 표현할 수 없어 코드가 처리한다.
@@ -239,8 +249,13 @@ def mode_guide() -> str:
         f"• {MODE_START_WORDS[DOMAIN_OVERSEAS]}\n"
         "• 현재모드 (지금 모드 확인)\n"
         "• 모드종료 (진행 중인 접수도 함께 취소)\n"
-        "• 기능설명 (사용법)"
+        + cancel_guide()
+        + "\n• 기능설명 (사용법)"
     )
+
+
+def cancel_guide() -> str:
+    return "• 직전 접수 취소 (봇으로 접수한 직전 건, 24시간 안)"
 
 
 def idle_guide() -> str:
@@ -829,6 +844,8 @@ async def _confirm_pickup(
     if not result.ok:
         return render_pickup_failure(result)
     clear_draft(user_id, scoped)
+    if not result.duplicate:  # 이미 있던 접수를 돌려준 경우는 '직전 접수'가 아니다.
+        shipping_cancel.record_last_order(user_id, scoped, shipping_cancel.KIND_PICKUP, list(result.tracking_nos))
     return render_pickup_done(prepared.fields, result)
 
 
@@ -859,7 +876,51 @@ async def _confirm(
     if not result.ok:
         return render_domestic_failure(result)
     clear_draft(user_id, scoped)
+    shipping_cancel.record_last_order(user_id, scoped, shipping_cancel.KIND_DOMESTIC, list(result.shipment_ids))
     return render_domestic_done(prepared.fields, result)
+
+
+def _is_last_cancel_request(compact: str, draft_domain: str) -> bool:
+    if _LAST_CANCEL.match(compact):
+        return True
+    return compact in _LAST_CANCEL_BARE and draft_domain not in WORK_DOMAINS
+
+
+async def _request_cancel_last(user_id: str, scoped: str) -> str:
+    """직전 접수를 보여 주고 '네'를 기다린다. 여기서는 아무것도 취소하지 않는다."""
+    last = await asyncio.to_thread(shipping_cancel.get_last, user_id, scoped)
+    if not last:
+        return shipping_cancel.NO_LAST
+    if last["expired"]:
+        await asyncio.to_thread(shipping_cancel.clear_last, user_id, scoped)
+        return shipping_cancel.NO_LAST
+    items = await asyncio.to_thread(shipping_cancel.load_items, last)
+    if not items:
+        await asyncio.to_thread(shipping_cancel.clear_last, user_id, scoped)
+        return shipping_cancel.NO_LAST
+    live = [item for item in items if not item.canceled]
+    if not live:
+        await asyncio.to_thread(shipping_cancel.clear_last, user_id, scoped)
+        return "직전 접수는 이미 취소돼 있어요."
+    await asyncio.to_thread(shipping_cancel.set_pending, user_id, scoped)
+    return shipping_cancel.render_confirm(last["kind"], live, last["created_ts"])
+
+
+async def _cancel_last_confirmed(user_id: str, scoped: str, user_name: Optional[str]) -> str:
+    """'네'를 받았을 때만 부른다. 확인 시점의 접수 상태를 다시 읽어서 취소한다."""
+    last = await asyncio.to_thread(shipping_cancel.get_last, user_id, scoped)
+    await asyncio.to_thread(shipping_cancel.clear_pending, user_id, scoped)
+    if not last or last["expired"]:
+        return shipping_cancel.NO_LAST
+    items = await asyncio.to_thread(shipping_cancel.load_items, last)
+    if not items or all(item.canceled for item in items):
+        await asyncio.to_thread(shipping_cancel.clear_last, user_id, scoped)
+        return "직전 접수는 이미 취소돼 있어요."
+    actor = (user_name or "").strip() or await _lookup_user_name(user_id)
+    result = await asyncio.to_thread(shipping_cancel.cancel_items, last["kind"], items, actor_name=actor)
+    if not result.failed:
+        await asyncio.to_thread(shipping_cancel.clear_last, user_id, scoped)
+    return shipping_cancel.render_result(last["kind"], result)
 
 
 async def _decide_reply(
@@ -875,6 +936,15 @@ async def _decide_reply(
     compact = _compact(text)
 
     # 1) 결정적 게이트: 결과가 명확한 명령은 GPT보다 먼저 코드가 처리한다.
+    # 직전 접수 취소 확인 대기 중: '네'만 취소로 이어지고, 다른 말은 취소 요청을 거두고 평소처럼 처리한다.
+    if await asyncio.to_thread(shipping_cancel.pending_active, user_id, scoped):
+        if compact in _YES:
+            return await _cancel_last_confirmed(user_id, scoped, user_name)
+        await asyncio.to_thread(shipping_cancel.clear_pending, user_id, scoped)
+        if compact in _NO or compact in _CANCEL:
+            return "직전 접수는 그대로 두었어요."
+    if _is_last_cancel_request(compact, draft_domain):
+        return await _request_cancel_last(user_id, scoped)
     mode_command = parse_mode_command(compact)
     if mode_command:
         return apply_mode_command(user_id, scoped, mode_command, draft_domain)
@@ -892,7 +962,7 @@ async def _decide_reply(
         if draft_domain in WORK_DOMAINS:
             clear_draft(user_id, scoped)
             return f"{DOMAIN_LABELS[draft_domain]} 접수를 취소했어요. 처음부터 다시 시작할 수 있어요."
-        return "취소할 접수가 없어요. " + greeting()
+        return "취소할 접수가 없어요. 방금 접수한 건을 취소하려면 '직전 접수 취소'라고 보내 주세요.\n\n" + greeting()
     if draft_domain in WORK_DOMAINS and compact in _YES:
         return await _confirm(user_id, scoped, draft, user_name)
     if draft_domain in WORK_DOMAINS and compact in _NO:
@@ -937,7 +1007,7 @@ async def _apply_intent(
         if draft_domain in WORK_DOMAINS:
             clear_draft(user_id, scoped)
             return f"{DOMAIN_LABELS[draft_domain]} 접수를 취소했어요. 처음부터 다시 시작할 수 있어요."
-        return "취소할 접수가 없어요. " + greeting()
+        return "취소할 접수가 없어요. 방금 접수한 건을 취소하려면 '직전 접수 취소'라고 보내 주세요.\n\n" + greeting()
 
     if action == ACTION_CONFIRM:
         if draft_domain in WORK_DOMAINS:

@@ -303,6 +303,16 @@ def cancel_pickup(pickup_id: int, token: str, confirm: bool = False):
     user = _get_user(token)
     if not confirm:
         raise HTTPException(status_code=400, detail="확인 후에만 취소할 수 있습니다.")
+    return cancel_pickup_for(pickup_id, user_name=user["nickname"])
+
+
+def cancel_pickup_for(pickup_id: int, *, user_name: str, strict: bool = False, source: str = "") -> dict:
+    """회수신청을 취소한다. 웹(로그인 사용자)과 배송봇이 같은 우체국 취소·상태 변경을 쓴다.
+
+    웹(strict=False)은 우체국이 '취소 불가/정보 없음'이라고 해도 목록에서는 취소로 표시한다(기존 동작).
+    봇(strict=True)은 우체국이 취소를 처리하지 못했으면 DB를 바꾸지 않고 409로 알린다.
+    취소됐다고 말해 놓고 수거가 진행되는 일을 막기 위해서다.
+    """
     ensure_pickup_tables()
     with get_connection() as con:
         row = con.execute(
@@ -323,6 +333,8 @@ def cancel_pickup(pickup_id: int, token: str, confirm: bool = False):
         res_no  = row[4] or ""
         regi_no = row[5] or ""
         req_ymd = resolve_cancel_req_ymd(row[8] or "", row[9] or "")  # res_date, created_at
+        if strict and not (req_no and res_no and regi_no):
+            raise HTTPException(status_code=409, detail="우체국 접수 정보가 없어 취소를 요청할 수 없어요.")
         if req_no and res_no and regi_no:
             snapshot = json.loads(row[7] or "{}")
             try:
@@ -344,6 +356,11 @@ def cancel_pickup(pickup_id: int, token: str, confirm: bool = False):
                     or "취소 미완료" in msg       # canceledYn=N: 우체국이 취소 불가 반환
                     or "canceledYn=N" in msg
                 ):
+                    if strict:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="우체국에서 취소를 처리하지 못했어요. 이미 수거가 시작됐을 수 있어요.",
+                        ) from exc
                     pass  # 우체국 취소 실패해도 DB는 취소 처리
                 else:
                     raise HTTPException(status_code=502, detail=msg) from exc
@@ -355,7 +372,7 @@ def cancel_pickup(pickup_id: int, token: str, confirm: bool = False):
             SET status='canceled', canceled_at=?, canceled_by=?, treat_status_name='취소'
             WHERE id=?
             """,
-            (canceled_at, user["nickname"], pickup_id),
+            (canceled_at, user_name, pickup_id),
         )
         con.commit()
     add_log(
@@ -363,6 +380,7 @@ def cancel_pickup(pickup_id: int, token: str, confirm: bool = False):
         target_type="kpost_pickup",
         target_id=str(pickup_id),
         target_name=row[5] or str(pickup_id),
-        user_nickname=user["nickname"],
+        user_nickname=user_name,
+        details="배송봇 취소" if source else None,
     )
     return {"success": True, "id": pickup_id, "status": "canceled"}
