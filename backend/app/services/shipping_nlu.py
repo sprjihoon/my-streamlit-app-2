@@ -30,7 +30,10 @@ logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
 SCHEMA_VERSION = "1.0"
 LOW_CONFIDENCE = 0.6
-PICKUP_MAX_DAYS = 21
+from backend.app.services.epost.fields import pickup_max_days  # noqa: E402
+
+# 웹·봇이 같은 값을 쓴다. 바꾸려면 환경변수 EPOST_PICKUP_MAX_DAYS 하나만 바꾸면 된다.
+PICKUP_MAX_DAYS = pickup_max_days()
 
 DOMAIN_DOMESTIC = "domestic"
 DOMAIN_RETURN = "return_pickup"
@@ -314,9 +317,8 @@ def clean_pickup_date(value: Any) -> Optional[str]:
         parsed = date.fromisoformat(text)
     except ValueError:
         return None
-    today = today_kst()
-    if parsed < today or parsed > today + timedelta(days=PICKUP_MAX_DAYS):
-        return None
+    # 오늘 이전·너무 먼 날짜는 여기서 조용히 버리지 않는다. 버리면 '내일'로 대신 접수될 수 있어,
+    # 접수 단계(shipping_pickup.prepare)에서 이유와 함께 거절한다.
     return parsed.isoformat()
 
 

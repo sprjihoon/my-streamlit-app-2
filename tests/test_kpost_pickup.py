@@ -167,8 +167,15 @@ def test_field_guards():
         raise AssertionError("short phone should fail")
     except ValueError:
         pass
+    from datetime import timedelta
+
+    from backend.app.services.epost.fields import today_kst
+
+    saturday = today_kst() + timedelta(days=1)
+    while saturday.weekday() != 5:  # 오늘 이후 가장 가까운 토요일(기간 안)
+        saturday += timedelta(days=1)
     try:
-        normalize_ret_visit_ymd("2026-09-12")
+        normalize_ret_visit_ymd(saturday.isoformat())
         raise AssertionError("saturday should fail")
     except ValueError as exc:
         assert "토·일" in str(exc)

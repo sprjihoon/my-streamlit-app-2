@@ -29,6 +29,7 @@ from backend.app.services.epost.fields import (
     normalize_phone,
     normalize_ret_visit_ymd,
     pickup_block_reason,
+    pickup_max_days,
     pickup_window,
     split_pickup_address,
     today_kst,
@@ -143,7 +144,10 @@ def prepare(fields: Dict[str, Any]) -> Prepared:
         _plan_range(prepared, data, requested, requested_end)
     elif requested:
         iso = _to_iso(requested)
-        reason = pickup_block_reason(iso) if iso else None
+        # 오늘·과거는 주말/공휴일 여부와 상관없이 먼저 거절한다(웹과 같은 '오늘 이후' 규칙).
+        # 범위(오늘 초과 ~ 오늘+N일)를 벗어난 날짜는 주말이어도 '기간 밖' 안내가 먼저 나가게 한다.
+        in_window = bool(iso) and today_kst().isoformat() < iso <= (today_kst() + timedelta(days=pickup_max_days())).isoformat()
+        reason = pickup_block_reason(iso) if in_window else None
         try:
             if reason:
                 raise _UnavailableDate(iso, reason)
@@ -338,6 +342,16 @@ def _submit_one(request: PickupSubmitRequest, name: str) -> SubmitResult:
         detail = str(exc.detail or "").strip()
         if exc.status_code == 400:
             return SubmitResult(ok=False, message=detail or "입력한 내용을 다시 확인해 주세요.")
+        if exc.status_code == 502 and detail.startswith("EPost Error") and "이미 접수되었을 수 있습니다" not in detail:
+            # 우체국이 내용을 보고 거절한 경우(접수 안 됨). 날짜 문제일 수 있어 가능한 기간을 함께 알려 준다.
+            first, last = pickup_window()
+            return SubmitResult(
+                ok=False,
+                message=(
+                    f"우체국이 접수를 받지 않았어요. ({detail})\n"
+                    f"수거일이 원인이면 {fmt_day(first)}~{fmt_day(last)} 사이 평일로 다시 알려 주세요."
+                ),
+            )
         logger.warning("shipping bot pickup submit failed: status=%s", exc.status_code)
         return SubmitResult(
             ok=False,

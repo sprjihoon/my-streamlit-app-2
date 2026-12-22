@@ -28,6 +28,7 @@ from backend.app.services.epost.fields import (
     normalize_phone,
     normalize_ret_visit_ymd,
     normalize_zip,
+    pickup_max_days,
     require_phone,
     resolve_box_spec,
     resolve_infront_center,
@@ -183,7 +184,7 @@ def pickup_meta(token: str):
     return {
         "vendor": "spring",
         "default_pickup_date": default_ret_visit_iso(),
-        "max_pickup_date": (today_kst() + timedelta(days=21)).isoformat(),
+        "max_pickup_date": (today_kst() + timedelta(days=pickup_max_days())).isoformat(),
         "today": iso_today_kst(),
         "box_sizes": PICKUP_BOX_SIZES,
         "live_ready": live,

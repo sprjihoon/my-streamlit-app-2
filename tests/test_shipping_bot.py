@@ -247,7 +247,8 @@ def test_return_pickup_validates_date_window():
     far = (shipping_nlu.today_kst() + timedelta(days=shipping_nlu.PICKUP_MAX_DAYS + 1)).isoformat()
     for bad in (past, far):
         reply = say(f"회수일: {bad}")
-        assert "확인이 필요해요" in reply
+        # 오늘 이전·기간 밖 날짜는 '내일'로 바꿔 접수하지 않고, 이유와 가능한 기간을 알려 준 뒤 다시 묻는다.
+        assert "수거 희망일은" in reply and "신청할 수 있어요" in reply and "접수할까요" not in reply
         assert "pickup_date" not in _draft()["fields"]
     reply = say("회수일: 내일")
     assert "pickup_date" in _draft()["fields"]

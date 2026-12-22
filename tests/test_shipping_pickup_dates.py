@@ -52,7 +52,7 @@ def env(monkeypatch):
         state["inserts"].append(dict(params))
         n = len(state["inserts"])
         if state["fail_at"] == n:
-            raise EpostError("우체국 접수 오류")
+            raise EpostError(state.get("fail_msg") or "우체국 접수 오류")
         return {
             "reqNo": f"PREQ{n}", "resNo": f"PRES{n}", "regiNo": f"70000000{n:04d}",
             "regiPoNm": "동대구", "resDate": "20261222", "price": "0",
@@ -259,6 +259,9 @@ def test_end_date_belongs_to_the_return_domain_only(isolated_runtime):
     )
     assert fields == {"pickup_date": "2026-12-28", "pickup_date_end": "2027-01-05"} and rejected == []
     fields, rejected = shipping_nlu.clean_fields(shipping_nlu.DOMAIN_RETURN, {"pickup_date_end": "2027-03-01"})
+    # 범위 판단은 접수 단계에서 이유와 함께 한다(조용히 버리면 다른 날짜로 접수될 수 있다).
+    assert fields == {"pickup_date_end": "2027-03-01"} and rejected == []
+    fields, rejected = shipping_nlu.clean_fields(shipping_nlu.DOMAIN_RETURN, {"pickup_date_end": "내일모레"})
     assert fields == {} and rejected == ["pickup_date_end"]
 
 
@@ -286,3 +289,64 @@ def test_gpt_flow_builds_a_range_from_structured_dates(isolated_runtime, env, mo
 def test_help_mentions_range_and_holiday_behaviour(isolated_runtime):
     text = shipping_bot.render_help("return_pickup")
     assert "회수종료일" in text and "건너뛰어요" in text and "가까운 수거 가능일" in text
+
+# ─────────────────────────────────────────────
+# 당일·과거 날짜는 막는다
+# ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("day", ["2026-12-22", "2026-12-21", "2026-12-01", "2025-12-23"])
+def test_same_day_and_past_dates_are_refused_everywhere(isolated_runtime, env, day):
+    with pytest.raises(ValueError, match="오늘 이후"):
+        epost_fields.normalize_ret_visit_ymd(day)
+    reply = _start(f"회수일: {day}")
+    assert "접수할까요" not in reply and "수거일을 다시 알려 주세요" in reply
+    assert "pickup_date" not in _draft()["fields"]
+    say("네")
+    assert env["inserts"] == []
+
+
+def test_range_starting_today_or_in_the_past_is_refused(isolated_runtime, env):
+    for start in ("2026-12-22", "2026-12-15"):
+        reply = _start(f"회수일: {start}\n회수종료일: 2026-12-30")
+        assert "접수할까요" not in reply and "오늘 이후" in reply
+        say("취소")
+    assert env["inserts"] == []
+
+
+# ─────────────────────────────────────────────
+# 접수 가능 기간은 한 값(EPOST_PICKUP_MAX_DAYS)으로 웹·봇이 함께 따른다
+# ─────────────────────────────────────────────
+
+
+def test_pickup_window_follows_a_single_configurable_limit(isolated_runtime, env, monkeypatch):
+    assert epost_fields.pickup_max_days() == 21
+    monkeypatch.setenv("EPOST_PICKUP_MAX_DAYS", "14")
+    assert epost_fields.pickup_max_days() == 14
+    assert epost_fields.pickup_window() == ("2026-12-23", "2027-01-05")  # 12/22 + 14일 = 1/5(화)
+    with pytest.raises(ValueError, match="14일 이내"):
+        epost_fields.normalize_ret_visit_ymd("2027-01-06")
+    assert epost_fields.normalize_ret_visit_ymd("2027-01-05") == "20270105"
+    reply = _start("회수일: 2027-01-06")
+    assert "접수할까요" not in reply and "12/23(수)부터 1/5(화)까지 신청할 수 있어요" in reply
+    # 기간 접수도 같은 한도를 따른다.
+    reply = say("회수종료일: 2027-01-12")
+    assert "접수할까요" not in reply and "1/5(화)까지만 신청할 수 있어요" in reply
+    monkeypatch.setenv("EPOST_PICKUP_MAX_DAYS", "abc")
+    assert epost_fields.pickup_max_days() == 21
+
+
+def test_far_weekend_date_gets_the_window_message_not_a_weekend_one(isolated_runtime, env):
+    reply = _start("회수일: 2027-03-06")  # 토요일이지만 기간 밖
+    assert "수거 희망일은 오늘부터 21일 이내" in reply and "12/23(수)부터 1/12(화)까지 신청할 수 있어요" in reply
+    assert "토요일이에요" not in reply
+
+
+def test_epost_rejection_is_reported_as_not_booked_with_the_possible_dates(isolated_runtime, env):
+    _start("회수일: 2026-12-28")
+    env["fail_at"] = 1
+    env["fail_msg"] = "EPost Error ERR-300: 수거희망일이 허용 범위를 벗어났습니다."
+    reply = say("네")
+    assert "우체국이 접수를 받지 않았어요" in reply and "12/23(수)~1/12(화)" in reply
+    assert "확인되지 않았어요" not in reply  # '접수됐는지 모름'으로 안내하지 않는다.
+    assert _draft()["fields"]["pickup_date"] == "2026-12-28"  # 초안은 남아 다시 고칠 수 있다.

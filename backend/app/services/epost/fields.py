@@ -289,6 +289,23 @@ INSERT_ORDER_KEYS = [
 ]
 
 
+DEFAULT_PICKUP_MAX_DAYS = 21
+
+
+def pickup_max_days() -> int:
+    """수거 희망일로 고를 수 있는 최대 일수(내일 기준이 아니라 오늘로부터).
+
+    웹·봇·화면 안내가 모두 이 값 하나를 따른다. 우체국 허용 기간이 다르면 Railway 환경변수
+    EPOST_PICKUP_MAX_DAYS 만 바꾸면 된다.
+    """
+    raw = (os.getenv("EPOST_PICKUP_MAX_DAYS") or "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_PICKUP_MAX_DAYS
+    except ValueError:
+        value = DEFAULT_PICKUP_MAX_DAYS
+    return max(2, min(value, 60))
+
+
 def today_kst() -> date:
     return datetime.now(KST).date()
 
@@ -453,9 +470,9 @@ def is_pickup_date_unavailable(iso_date: str) -> bool:
 
 
 def pickup_window() -> tuple[str, str]:
-    """수거 신청이 가능한 첫날과 마지막 날(ISO). 오늘은 제외, 3주 이내, 휴무일은 건너뛴 평일."""
+    """수거 신청이 가능한 첫날과 마지막 날(ISO). 오늘은 제외, pickup_max_days() 이내, 휴무일은 건너뛴 평일."""
     first = default_ret_visit_iso()
-    d = today_kst() + timedelta(days=21)
+    d = today_kst() + timedelta(days=pickup_max_days())
     while is_pickup_date_unavailable(d.isoformat()):
         d -= timedelta(days=1)
     return first, d.isoformat()
@@ -489,14 +506,16 @@ def normalize_ret_visit_ymd(pickup_date: str) -> str:
     if len(ymd) != 8:
         raise ValueError("수거 희망일 형식이 올바르지 않습니다.")
     iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
-    if is_pickup_date_unavailable(iso):
-        raise ValueError("토·일·공휴일은 수거 희망일로 선택할 수 없습니다.")
+    # 오늘 이전 → 기간 밖 → 휴무일 순으로 본다(주말이어도 더 근본적인 이유를 먼저 알려 준다).
     today = today_kst().strftime("%Y%m%d")
     if ymd <= today:
         raise ValueError("수거 희망일은 오늘 이후 날짜를 선택해주세요.")
-    max_ymd = (today_kst() + timedelta(days=21)).strftime("%Y%m%d")
+    limit = pickup_max_days()
+    max_ymd = (today_kst() + timedelta(days=limit)).strftime("%Y%m%d")
     if ymd > max_ymd:
-        raise ValueError("수거 희망일은 3주 이내로 선택해주세요.")
+        raise ValueError(f"수거 희망일은 오늘부터 {limit}일 이내로 선택해주세요.")
+    if is_pickup_date_unavailable(iso):
+        raise ValueError("토·일·공휴일은 수거 희망일로 선택할 수 없습니다.")
     return ymd
 
 
