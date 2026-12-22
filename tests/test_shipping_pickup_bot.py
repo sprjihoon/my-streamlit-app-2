@@ -650,6 +650,17 @@ def test_name_match_is_refused_when_ambiguous_or_linked_elsewhere(isolated_runti
     assert "연결돼 있지 않아" in reply and "저장고객" not in reply
 
 
+def test_empty_saved_list_names_the_linked_web_account(isolated_runtime, linked):
+    # 주소지가 다른 웹 계정에 저장돼 있을 때 어느 계정에 연결됐는지 바로 알 수 있어야 한다.
+    uid = "works-id-park"  # 박다른(park)은 저장된 주소지가 하나(박네집) 있으므로 비우고 시험한다.
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute("DELETE FROM saved_recipients WHERE user_id = ?", (linked["park"],))
+        con.commit()
+    reply = say("회수 신청할게\n저장주소: 스프링본사", uid=uid, name="박다른")
+    assert "박다른(park)" in reply and "저장된 주소지가 없어요" in reply and "계정별로" in reply
+    assert "저장고객" not in reply and "경기창고" not in reply  # 다른 계정 주소지는 드러내지 않는다.
+
+
 def test_exact_works_id_link_wins_over_name(isolated_runtime, linked):
     assert shipping_pickup.web_user_id_for_works(WORKS_ID, "박다른") == linked["kim"]
     # 웍스 ID가 중복 연결돼 있으면 이름으로 우회하지 않는다.

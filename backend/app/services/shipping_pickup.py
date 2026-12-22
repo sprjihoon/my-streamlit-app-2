@@ -303,6 +303,26 @@ def _saved_rows(web_user_id: int) -> List[Dict[str, Any]]:
     ]
 
 
+def _account_hint(web_user_id: int) -> str:
+    """연결된 웹 계정을 알려 줘서 '다른 계정에 저장했는지' 바로 확인할 수 있게 한다."""
+    try:
+        with get_connection() as con:
+            row = con.execute("SELECT username, nickname FROM users WHERE user_id = ?", (web_user_id,)).fetchone()
+    except Exception:
+        return ""
+    if not row:
+        return ""
+    nickname = str(row[1] or "").strip()
+    username = str(row[0] or "").strip()
+    return f"{nickname}({username})" if nickname and username else (nickname or username)
+
+
+def _empty_message(web_user_id: int, tail: str) -> str:
+    account = _account_hint(web_user_id)
+    head = f"연결된 웹 계정 {account}에 저장된 주소지가 없어요." if account else "저장된 주소지가 없어요."
+    return f"{head} 저장된 주소지는 웹에 로그인한 계정별로 따로 저장돼요. {tail}"
+
+
 _UNLINKED = (
     "웹 계정과 웍스 계정이 연결돼 있지 않아 저장된 주소지를 불러올 수 없어요. "
     "웍스 이름과 똑같은 웹 계정도 찾지 못했어요. "
@@ -317,7 +337,10 @@ def list_saved(works_user_id: str, works_name: str = "") -> SavedLookup:
         return SavedLookup(status="unlinked", message=_UNLINKED)
     rows = _saved_rows(web_id)
     if not rows:
-        return SavedLookup(status="empty", message="저장된 주소지가 없어요. 웹 회수신청 화면에서 '해당 정보 저장하기'로 먼저 저장해 주세요.")
+        return SavedLookup(
+            status="empty",
+            message=_empty_message(web_id, "이 계정으로 웹 회수신청 화면에서 '해당 정보 저장하기'로 먼저 저장해 주세요."),
+        )
     return SavedLookup(status="ok", labels=[row["label"] for row in rows], fields={"items": rows})
 
 
@@ -328,7 +351,7 @@ def load_saved(works_user_id: str, wanted: str, works_name: str = "") -> SavedLo
         return SavedLookup(status="unlinked", message=_UNLINKED)
     rows = _saved_rows(web_id)
     if not rows:
-        return SavedLookup(status="empty", message="저장된 주소지가 없어요. 주소를 직접 보내 주세요.")
+        return SavedLookup(status="empty", message=_empty_message(web_id, "지금은 주소를 직접 보내 주세요."))
     key = _label_key(wanted)
     labels = [row["label"] for row in rows][:MAX_LISTED_LABELS]
     exact = [row for row in rows if _label_key(row["label"]) == key]
