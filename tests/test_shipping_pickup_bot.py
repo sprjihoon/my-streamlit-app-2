@@ -828,3 +828,54 @@ def test_modes_are_separate_per_user_and_room(isolated_runtime):
     assert _mode("other-user", CID) == "none" and _mode(UID, "room-2") == "none"
     say("회수모드 시작", uid="other-user")
     assert _mode() == "domestic" and _mode("other-user") == "return_pickup"
+
+# ─────────────────────────────────────────────
+# 중복 별칭 / '별칭(등록자)' 이름으로 말한 경우
+# ─────────────────────────────────────────────
+
+
+def test_identical_duplicates_from_several_people_collapse_into_one(isolated_runtime, linked):
+    # 직원마다 같은 내용을 따로 저장해 두었어도 한 개로 보고, 되묻지 않는다.
+    _save_address(isolated_runtime["db"], "park", "본사")
+    listing = shipping_pickup.list_saved()
+    assert listing.labels.count("본사") == 1 and "본사(김접수)" not in listing.labels
+    reply = _start_with_alias("회수 신청할게\n저장주소: 본사")
+    assert "저장된 주소지 '본사'" in reply and "불러왔어요" in reply
+    assert "여러 개" not in reply and "수거지 고객: 저장고객" in reply
+
+
+def test_label_with_owner_shown_in_the_list_can_be_said_back(isolated_runtime, linked):
+    _save_address(isolated_runtime["db"], "park", "본사", name="박본사담당", addr1="서울특별시 송파구 올림픽로 2", zipcode="05501")
+    for said, name in (("본사(김접수)", "저장고객"), ("본사(박다른)", "박본사담당")):
+        shipping_bot.clear_draft(WORKS_ID, shipping_bot.scope_channel(WORKS_ID, CID))
+        reply = _start_with_alias(f"회수 신청할게\n저장주소: {said}")
+        assert f"수거지 고객: {name}" in reply and "여러 개" not in reply, said
+
+
+@pytest.mark.parametrize("said, name", [("박네집", "박다른고객"), ("본사(김접수)", "저장고객")])
+def test_alias_sent_as_the_customer_name_is_resolved_to_the_saved_address(isolated_runtime, linked, said, name):
+    _save_address(isolated_runtime["db"], "park", "본사", name="박본사담당", addr1="서울특별시 송파구 올림픽로 2", zipcode="05501")
+    reply = _start_with_alias(f"회수 신청할게\n받는분: {said}")
+    assert f"수거지 고객: {name}" in reply and "접수할까요" in reply
+    assert "아직 필요한 정보" not in reply
+
+
+def test_alias_already_in_the_draft_as_name_is_resolved_on_the_next_message(isolated_runtime, linked):
+    shipping_bot.save_draft(
+        WORKS_ID,
+        shipping_bot.scope_channel(WORKS_ID, CID),
+        shipping_nlu.DOMAIN_RETURN,
+        {"recipient_name": "박네집"},
+        "",
+    )
+    reply = _start_with_alias("회수 신청할게")
+    assert "수거지 고객: 박다른고객" in reply and "우편번호: 05500" in reply and "접수할까요" in reply
+
+
+def test_a_real_customer_name_is_not_replaced_by_an_unrelated_saved_address(isolated_runtime, linked):
+    reply = _start_with_alias("회수 신청할게\n받는분: 홍길동")
+    assert "수거지 고객: 홍길동" in reply and "아직 필요한 정보" in reply
+    # 연락처·주소가 이미 있으면 별칭과 이름이 같아도 사용자가 말한 값을 그대로 쓴다.
+    shipping_bot.clear_draft(WORKS_ID, shipping_bot.scope_channel(WORKS_ID, CID))
+    reply = _start_with_alias("회수 신청할게\n받는분: 박네집\n연락처: 010-1234-5678")
+    assert "수거지 고객: 박네집" in reply and "01012345678" in reply

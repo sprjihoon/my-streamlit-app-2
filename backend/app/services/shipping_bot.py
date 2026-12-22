@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import BackgroundTasks, HTTPException
 
@@ -871,6 +871,20 @@ async def _domestic_progress(
     return render_domestic_status(prepared, rejected, switched=switched)
 
 
+async def _saved_from_name(fields: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], str]]:
+    """연락처·주소가 없고 이름이 저장된 주소지 별칭과 정확히 같으면 그 주소지의 값을 돌려준다.
+
+    사용자가 목록에 보인 '별칭(등록자)'를 이름처럼 보내도 되돌려 받을 수 있게 하는 안전장치다.
+    """
+    name = str(fields.get("recipient_name") or "").strip()
+    if not name or any(fields.get(key) for key in ("recipient_phone", "zipcode", "addr1")):
+        return None
+    lookup = await asyncio.to_thread(shipping_pickup.match_saved_label, name)
+    if lookup is None or lookup.status != "ok":
+        return None
+    return dict(lookup.fields), lookup.label
+
+
 async def _pickup_progress(
     user_id: str,
     scoped: str,
@@ -1093,6 +1107,13 @@ async def _apply_intent(
             if draft_domain == DOMAIN_DOMESTIC:
                 return await _domestic_progress(user_id, scoped, draft_fields, intent.rejected)
             if draft_domain == DOMAIN_RETURN:
+                filled = await _saved_from_name(draft_fields)
+                if filled is not None:
+                    saved_fields, label = filled
+                    draft_fields = {**{k: v for k, v in draft_fields.items() if k != "recipient_name"}, **saved_fields}
+                    return await _pickup_progress(
+                        user_id, scoped, draft_fields, intent.rejected, notes=[f"저장된 주소지 '{label}'를 불러왔어요."]
+                    )
                 return await _pickup_progress(user_id, scoped, draft_fields, intent.rejected)
             return render_status(draft_domain, draft_fields, intent.rejected)
         base_fields: Dict[str, Any] = {} if (switched or draft_domain not in WORK_DOMAINS) else dict(draft_fields)
@@ -1118,6 +1139,15 @@ async def _apply_intent(
                     notes.append(f"저장된 주소지 '{lookup.label}'를 불러왔어요.")
             else:
                 notes.append(lookup.message)
+        elif intent.domain == DOMAIN_RETURN and not saved_fields:
+            # 별칭을 이름 칸에 넣어 보낸 경우(예: 목록에 보인 '레인디어(관리자)' 그대로). 연락처·주소가 아직 없고
+            # 이름이 저장된 주소지 별칭과 정확히 같을 때만 그 주소지로 채운다.
+            filled = await _saved_from_name({**base_fields, **explicit})
+            if filled is not None:
+                saved_fields, label = filled
+                explicit.pop("recipient_name", None)
+                base_fields.pop("recipient_name", None)
+                notes.append(f"저장된 주소지 '{label}'를 불러왔어요.")
         merged = {**base_fields, **saved_fields, **explicit}
         if intent.domain == DOMAIN_DOMESTIC:
             return await _domestic_progress(user_id, scoped, merged, intent.rejected, switched=switched)

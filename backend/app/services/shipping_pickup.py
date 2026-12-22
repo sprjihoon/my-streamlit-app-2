@@ -431,8 +431,10 @@ def _saved_rows() -> List[Dict[str, Any]]:
                 tuple(row) + ("",)
                 for row in con.execute(f"SELECT {cols} FROM saved_recipients s ORDER BY s.label COLLATE NOCASE, s.id").fetchall()
             ]
-    return [
-        {
+    result: List[Dict[str, Any]] = []
+    seen: set = set()
+    for row in rows:
+        item = {
             "label": str(row[0] or ""),
             "recipient_name": str(row[1] or ""),
             "recipient_phone": normalize_phone(str(row[2] or "")),
@@ -441,8 +443,15 @@ def _saved_rows() -> List[Dict[str, Any]]:
             "addr2": str(row[5] or ""),
             "owner": str(row[6] or ""),
         }
-        for row in rows
-    ]
+        # 같은 별칭에 이름·연락처·주소가 모두 같은 것은 한 번만 쓴다(직원마다 따로 저장해 둔 중복).
+        same = tuple(
+            _label_key(item[name]) for name in ("label", "recipient_name", "recipient_phone", "zipcode", "addr1", "addr2")
+        )
+        if same in seen:
+            continue
+        seen.add(same)
+        result.append(item)
+    return result
 
 
 def _shown_label(row: Dict[str, Any], rows: List[Dict[str, Any]]) -> str:
@@ -462,6 +471,26 @@ def list_saved() -> SavedLookup:
     return SavedLookup(status="ok", labels=[_shown_label(row, rows) for row in rows], fields={"items": rows})
 
 
+_LABEL_OWNER_TAIL = re.compile(r"^(.*?)\s*[\(（]\s*([^()（）]+?)\s*[\)）]$")
+
+
+def match_saved_label(name: str) -> Optional[SavedLookup]:
+    """이름 칸에 저장된 주소지 별칭이 그대로 들어온 경우만(정확히 일치) 그 주소지를 돌려준다. 아니면 None."""
+    text = str(name or "").strip()
+    if not text:
+        return None
+    rows = _saved_rows()
+    key = _label_key(text)
+    tail = _LABEL_OWNER_TAIL.match(text)
+    hits = [row for row in rows if _label_key(row["label"]) == key or _label_key(_shown_label(row, rows)) == key]
+    if not hits and tail:
+        base_key, owner_key = _label_key(tail.group(1)), _label_key(tail.group(2))
+        hits = [row for row in rows if _label_key(row["label"]) == base_key and _label_key(row["owner"]) == owner_key]
+    if len(hits) != 1:
+        return None
+    return load_saved(_shown_label(hits[0], rows))
+
+
 def load_saved(wanted: str) -> SavedLookup:
     """별칭으로 저장된 주소지를 찾는다. 정확히 같은 별칭을 우선하고, 없으면 하나로 정해질 때만 부분 일치를 쓴다."""
     rows = _saved_rows()
@@ -469,6 +498,28 @@ def load_saved(wanted: str) -> SavedLookup:
         return SavedLookup(status="empty", message="저장된 주소지가 없어요. 지금은 주소를 직접 보내 주세요.")
     key = _label_key(wanted)
     labels = [_shown_label(row, rows) for row in rows][:MAX_LISTED_LABELS]
+    # 목록에 '별칭(등록자)'로 보였던 이름을 그대로 말한 경우
+    shown_exact = [row for row in rows if _label_key(_shown_label(row, rows)) == key]
+    if len(shown_exact) == 1:
+        row = shown_exact[0]
+        return SavedLookup(
+            status="ok",
+            label=row["label"],
+            fields={name: row[name] for name in SAVED_FIELD_KEYS if row.get(name)},
+        )
+    tail = _LABEL_OWNER_TAIL.match(str(wanted or "").strip())
+    if tail:
+        base_key, owner_key = _label_key(tail.group(1)), _label_key(tail.group(2))
+        owned = [row for row in rows if _label_key(row["label"]) == base_key and _label_key(row["owner"]) == owner_key]
+        if len(owned) == 1:
+            row = owned[0]
+            return SavedLookup(
+                status="ok",
+                label=row["label"],
+                fields={name: row[name] for name in SAVED_FIELD_KEYS if row.get(name)},
+            )
+        if tail.group(1).strip():
+            key = base_key  # 등록자를 못 찾으면 별칭만으로 찾는다.
     exact = [row for row in rows if _label_key(row["label"]) == key]
     pool = exact or [
         row for row in rows if key and (key in _label_key(row["label"]) or _label_key(row["label"]) in key)

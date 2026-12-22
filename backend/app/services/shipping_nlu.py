@@ -166,7 +166,7 @@ SYSTEM_PROMPT = """너는 물류센터 배송봇의 자연어 해석기다. DB�
 - 국내출고에서 상품(goods_name)·수량(goods_qty)·업체(vendor_name)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 말하지 않았으면 null이다(기본값은 서버가 정한다).
 - 회수신청에서도 상품(goods_name)·회수일(pickup_date)·우편번호(zipcode)는 사용자가 직접 말했을 때만 넣는다. 상세주소(동·호수, 층)는 addr2에 넣는다. 박스·상자·송장이 몇 개(장)라는 말은 box_quantity다.
 - 회수신청의 박스 규격은 box_size에 사용자가 쓴 말 그대로(예: 극소, 극소형, 소형, 중형, 대형, 특대형) 넣고, 말하지 않았으면 null이다. 수거 메모·요청사항은 notes다.
-- 회수신청에서 사용자가 미리 저장해 둔 주소지 별칭(예: 본사, 경기창고)으로 회수를 요청하면 별칭만 saved_label에 넣는다. 그 주소지의 이름·연락처·주소는 서버가 채우므로, 사용자가 말하지 않은 recipient_*·zipcode·addr1·addr2는 null이다. 저장된 주소지 목록을 보여 달라는 말은 action=list_saved, domain=return_pickup이다.
+- 회수신청에서 사용자가 미리 저장해 둔 주소지 별칭(예: 본사, 경기창고)으로 회수를 요청하면 별칭만 saved_label에 넣는다. 목록에 '별칭(등록자)' 모양으로 보인 이름을 그대로 말해도 괄호까지 통째로 saved_label에 넣고 recipient_name에는 넣지 않는다. '주소 불러와서', '저장된 주소로'처럼 말하면 그 별칭이 saved_label이다. 그 주소지의 이름·연락처·주소는 서버가 채우므로, 사용자가 말하지 않은 recipient_*·zipcode·addr1·addr2는 null이다. 저장된 주소지 목록을 보여 달라는 말은 action=list_saved, domain=return_pickup이다.
 - 국내출고에서 박스·상자·송장이 몇 개(장)라는 말은 box_quantity, 상품 자체의 개수는 goods_qty다. 박스/송장이라는 말 없이 "3개"라고만 하면 goods_qty로 본다. 한 번에 한 명의 받는 사람만 다룬다.
 - 국내출고에서 보내는 분(발송인)의 이름·연락처·우편번호·주소는 sender_name·sender_phone·sender_zipcode·sender_addr1·sender_addr2다. 사용자가 보내는 분을 바꾸겠다고 직접 말한 값만 넣고, 받는 분(recipient_*, zipcode, addr1, addr2)과 절대 섞지 않는다. 말하지 않았으면 null이다(기본은 업체에 저장된 보내는 분이다).
 - recipient_phone·sender_phone은 숫자와 하이픈만, goods_qty·box_quantity는 정수, weight_g는 그램 정수(1.5kg=1500).
