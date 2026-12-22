@@ -611,9 +611,52 @@ def test_a_works_id_shared_by_two_accounts_is_not_trusted(isolated_runtime, link
     assert "연결돼 있지 않아" in reply and "저장고객" not in reply
 
 
-def test_works_id_is_not_matched_by_username(isolated_runtime, linked):
-    # 웍스 ID가 웹 아이디와 우연히 같아도 연결로 보지 않는다(이름·아이디 추측 금지).
+def test_works_id_alone_is_not_matched_by_username(isolated_runtime, linked):
+    # 웍스 ID가 웹 아이디와 우연히 같아도(이름 정보 없이는) 연결로 보지 않는다.
     assert shipping_pickup.web_user_id_for_works("kim") is None
+
+
+def _unlink(db_path, username, value=None):
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE users SET naver_works_id = ? WHERE username = ?", (value, username))
+        con.commit()
+
+
+def test_unlinked_account_is_found_by_exact_unique_works_name(isolated_runtime, linked):
+    _unlink(isolated_runtime["db"], "kim", None)
+    assert shipping_pickup.web_user_id_for_works("works-new", NAME) == linked["kim"]
+    reply = say("회수 신청할게\n저장주소: 본사", uid="works-new")
+    assert "저장된 주소지 '본사'를 불러왔어요" in reply
+    assert "박네집" not in reply and "박다른고객" not in reply
+
+
+def test_default_username_in_works_id_column_does_not_block_name_match(isolated_runtime, linked):
+    _unlink(isolated_runtime["db"], "kim", "kim")  # 웹에서 비워 두면 아이디가 들어간다.
+    assert shipping_pickup.web_user_id_for_works("works-new", NAME) == linked["kim"]
+
+
+def test_name_match_is_refused_when_ambiguous_or_linked_elsewhere(isolated_runtime, linked):
+    # 다른 웍스 ID가 이미 연결된 계정은 같은 이름이라도 다른 사람이다.
+    assert shipping_pickup.web_user_id_for_works("works-new", NAME) is None
+    # 같은 이름의 계정이 둘이면 정하지 않는다.
+    _unlink(isolated_runtime["db"], "kim", None)
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute(
+            "INSERT INTO users (username, password_hash, nickname, naver_works_id) VALUES ('kim2', 'x', ?, NULL)", (NAME,)
+        )
+        con.commit()
+    assert shipping_pickup.web_user_id_for_works("works-new", NAME) is None
+    reply = say("회수 신청할게\n저장주소: 본사", uid="works-new")
+    assert "연결돼 있지 않아" in reply and "저장고객" not in reply
+
+
+def test_exact_works_id_link_wins_over_name(isolated_runtime, linked):
+    assert shipping_pickup.web_user_id_for_works(WORKS_ID, "박다른") == linked["kim"]
+    # 웍스 ID가 중복 연결돼 있으면 이름으로 우회하지 않는다.
+    with sqlite3.connect(isolated_runtime["db"]) as con:
+        con.execute("UPDATE users SET naver_works_id = ? WHERE username = 'park'", (WORKS_ID,))
+        con.commit()
+    assert shipping_pickup.web_user_id_for_works(WORKS_ID, NAME) is None
 
 
 def test_listing_saved_addresses_is_read_only_and_private(isolated_runtime, linked):

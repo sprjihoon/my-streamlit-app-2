@@ -239,18 +239,45 @@ def _label_key(text: str) -> str:
     return "".join(str(text or "").split()).lower()
 
 
-def web_user_id_for_works(works_user_id: str) -> Optional[int]:
-    """웍스 사용자와 연결된 웹 계정. users.naver_works_id가 정확히 같은 경우만 인정한다(이름 추측 없음)."""
+def _name_key(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def web_user_id_for_works(works_user_id: str, works_name: str = "") -> Optional[int]:
+    """웍스 사용자와 연결된 웹 계정.
+
+    1) users.naver_works_id가 웍스 ID와 정확히 같으면 그 계정(여러 개면 신뢰하지 않는다).
+    2) 연결된 계정이 없을 때만, 웍스에 등록된 이름이 웹 이름(nickname) 또는 아이디(username)와
+       똑같고 그런 계정이 정확히 한 명일 때 그 계정. 다른 웍스 ID가 이미 연결된 계정은 제외한다.
+    """
     works_id = str(works_user_id or "").strip()
     if not works_id:
         return None
     with get_connection() as con:
         try:
             rows = con.execute("SELECT user_id FROM users WHERE naver_works_id = ?", (works_id,)).fetchall()
+            if rows:
+                # 같은 웍스 ID가 여러 계정에 붙어 있으면 누구 것인지 알 수 없으므로 쓰지 않는다.
+                return int(rows[0][0]) if len(rows) == 1 else None
+            name = _name_key(works_name)
+            if not name:
+                return None
+            candidates = con.execute(
+                "SELECT user_id, username, nickname, naver_works_id FROM users"
+            ).fetchall()
         except Exception:
             return None
-    # 같은 웍스 ID가 여러 계정에 붙어 있으면 누구 것인지 알 수 없으므로 쓰지 않는다.
-    return int(rows[0][0]) if len(rows) == 1 else None
+    matched = []
+    for user_id, username, nickname, linked_id in candidates:
+        if name not in (_name_key(nickname), _name_key(username)):
+            continue
+        linked_id = str(linked_id or "").strip()
+        # 웹에서 계정을 만들 때 비워 두면 아이디가 대신 들어간다. 그건 '연결'이 아니므로 허용하고,
+        # 다른 웍스 ID가 따로 지정된 계정은 다른 사람이므로 제외한다.
+        if linked_id and linked_id != str(username or "").strip():
+            continue
+        matched.append(int(user_id))
+    return matched[0] if len(matched) == 1 else None
 
 
 def _saved_rows(web_user_id: int) -> List[Dict[str, Any]]:
@@ -278,13 +305,14 @@ def _saved_rows(web_user_id: int) -> List[Dict[str, Any]]:
 
 _UNLINKED = (
     "웹 계정과 웍스 계정이 연결돼 있지 않아 저장된 주소지를 불러올 수 없어요. "
+    "웍스 이름과 똑같은 웹 계정도 찾지 못했어요. "
     "관리자에게 사용자 정보의 웍스 ID 연결을 요청해 주세요. 지금은 주소를 직접 보내 주세요."
 )
 
 
-def list_saved(works_user_id: str) -> SavedLookup:
+def list_saved(works_user_id: str, works_name: str = "") -> SavedLookup:
     """내 저장된 주소지 별칭 목록(읽기 전용)."""
-    web_id = web_user_id_for_works(works_user_id)
+    web_id = web_user_id_for_works(works_user_id, works_name)
     if web_id is None:
         return SavedLookup(status="unlinked", message=_UNLINKED)
     rows = _saved_rows(web_id)
@@ -293,9 +321,9 @@ def list_saved(works_user_id: str) -> SavedLookup:
     return SavedLookup(status="ok", labels=[row["label"] for row in rows], fields={"items": rows})
 
 
-def load_saved(works_user_id: str, wanted: str) -> SavedLookup:
+def load_saved(works_user_id: str, wanted: str, works_name: str = "") -> SavedLookup:
     """별칭으로 내 저장된 주소지를 찾는다. 정확히 같은 별칭을 우선하고, 없으면 하나로 정해질 때만 부분 일치를 쓴다."""
-    web_id = web_user_id_for_works(works_user_id)
+    web_id = web_user_id_for_works(works_user_id, works_name)
     if web_id is None:
         return SavedLookup(status="unlinked", message=_UNLINKED)
     rows = _saved_rows(web_id)

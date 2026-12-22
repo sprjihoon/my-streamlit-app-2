@@ -762,7 +762,8 @@ async def _apply_intent(
         return default_clarification()
 
     if action == ACTION_LIST_SAVED:
-        lookup = await asyncio.to_thread(shipping_pickup.list_saved, user_id)
+        works_name = (user_name or "").strip() or await _lookup_user_name(user_id)
+        lookup = await asyncio.to_thread(shipping_pickup.list_saved, user_id, works_name)
         return render_saved_list(lookup)
 
     if action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain in WORK_DOMAINS:
@@ -785,7 +786,8 @@ async def _apply_intent(
         notes: List[str] = []
         wanted_label = explicit.pop("saved_label", None)
         if intent.domain == DOMAIN_RETURN and wanted_label:
-            lookup = await asyncio.to_thread(shipping_pickup.load_saved, user_id, str(wanted_label))
+            works_name = (user_name or "").strip() or await _lookup_user_name(user_id)
+            lookup = await asyncio.to_thread(shipping_pickup.load_saved, user_id, str(wanted_label), works_name)
             if lookup.status == "ok":
                 saved_fields = dict(lookup.fields)
                 if "addr1" in explicit:
