@@ -119,6 +119,10 @@ def test_monthly_costs_follow_the_selected_year_and_person(isolated_runtime):
     client = TestClient(app)
     denied = client.get("/part-time/monthly-costs", params={"token": "staff-tok", "year": 2026})
     assert denied.status_code == 403
+    # 2026년 1~9월 기존 근무시간은 관리대장 기초 자료로 이미 들어 있다. 이 테스트가 넣은 근무만 따로 보려고 먼저 기준값을 잡는다.
+    baseline = client.get("/part-time/monthly-costs", params={"token": "admin-tok", "year": 2026})
+    assert baseline.status_code == 200, baseline.text
+    before = baseline.json()["months"]
     daily = client.post(
         "/part-time/workers",
         params={"token": "admin-tok"},
@@ -146,11 +150,11 @@ def test_monthly_costs_follow_the_selected_year_and_person(isolated_runtime):
     assert costs.status_code == 200, costs.text
     months = costs.json()["months"]
     assert [row["month"] for row in months] == list(range(1, 13))
-    assert months[10]["total_pay"] == 237360
-    assert months[10]["base_pay"] == 206400
-    assert months[10]["holiday_pay"] == 30960
-    assert months[7]["total_pay"] == 51600
-    assert months[0]["total_pay"] == 0
+    assert months[10]["total_pay"] - before[10]["total_pay"] == 237360
+    assert months[10]["base_pay"] - before[10]["base_pay"] == 206400
+    assert months[10]["holiday_pay"] - before[10]["holiday_pay"] == 30960
+    assert months[7]["total_pay"] - before[7]["total_pay"] == 51600
+    assert months[0]["total_pay"] == before[0]["total_pay"]  # 1월에는 이 테스트가 넣은 근무가 없다.
     one = client.get(
         "/part-time/monthly-costs",
         params={"token": "admin-tok", "year": 2026, "worker_id": daily.json()["id"]},
