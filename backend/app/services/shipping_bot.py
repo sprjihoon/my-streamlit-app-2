@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -90,6 +91,15 @@ _LAST_CANCEL = re.compile(
 _LAST_CANCEL_BARE = frozenset(("접수취소", "접수취소해줘", "접수취소해주세요", "접수취소할게", "접수취소요"))
 _MODE_END = frozenset(("모드종료", "종료", "끝", "모드끝", "모드해제", "모드그만", "모드끝내기"))
 _MODE_STATUS = frozenset(("현재모드", "모드확인", "모드", "지금모드", "지금무슨모드"))
+# 해외배송은 아직 봇으로 접수하지 않는다. 열 때는 환경변수 SHIPPING_OVERSEAS_READY=1.
+OVERSEAS_READY = (os.getenv("SHIPPING_OVERSEAS_READY") or "").strip().lower() in ("1", "true", "yes")
+
+
+def overseas_not_ready() -> str:
+    base = (settings.FRONTEND_URL or "https://tillion.io.kr").rstrip("/")
+    return f"해외배송 모드는 현재 준비중입니다. 해외배송은 웹 화면에서 접수해 주세요.\n{base}{WEB_PATHS[DOMAIN_OVERSEAS]}"
+
+
 MODE_LABELS = {DOMAIN_DOMESTIC: "택배모드", DOMAIN_RETURN: "회수모드", DOMAIN_OVERSEAS: "해외모드"}
 MODE_START_WORDS = {DOMAIN_DOMESTIC: "택배모드 시작", DOMAIN_RETURN: "회수모드 시작", DOMAIN_OVERSEAS: "해외모드 시작"}
 _MODE_HINTS = {
@@ -251,7 +261,7 @@ def mode_guide() -> str:
         "모드를 정하면 업무 이름을 매번 말하지 않고 바로 내용을 보내면 돼요.\n"
         f"• {MODE_START_WORDS[DOMAIN_DOMESTIC]} (국내출고·택배접수)\n"
         f"• {MODE_START_WORDS[DOMAIN_RETURN]}\n"
-        f"• {MODE_START_WORDS[DOMAIN_OVERSEAS]}\n"
+        f"• {MODE_START_WORDS[DOMAIN_OVERSEAS]}" + ("" if OVERSEAS_READY else " (준비중)") + "\n"
         "• 현재모드 (지금 모드 확인)\n"
         "• 모드종료 (진행 중인 접수도 함께 취소)\n"
         + cancel_guide()
@@ -272,6 +282,8 @@ def apply_mode_command(user_id: str, scoped: str, command: Dict[str, Any], draft
     current = get_mode(user_id, scoped)
     if action == "start":
         domain = command["domain"]
+        if domain == DOMAIN_OVERSEAS and not OVERSEAS_READY:
+            return overseas_not_ready()  # 모드·초안은 그대로 둔다.
         had_other = draft_domain in WORK_DOMAINS
         clear_draft(user_id, scoped)  # 새 모드는 깨끗한 상태에서 시작한다.
         set_mode(user_id, scoped, domain)
@@ -330,7 +342,7 @@ def greeting() -> str:
         "안녕하세요, 배송봇이에요. 어떤 업무를 접수할까요?\n"
         "• 택배접수 (국내출고)\n"
         "• 회수신청\n"
-        "• 해외배송\n\n"
+        "• 해외배송" + ("" if OVERSEAS_READY else " (준비중)") + "\n\n"
         + mode_guide()
         + "\n\n접수 중에 '취소'라고 보내면 처음부터 다시 시작해요."
     )
@@ -372,7 +384,8 @@ _HELP_BODY = {
     ),
     DOMAIN_OVERSEAS: (
         "[해외배송]\n"
-        "'해외배송 접수할게'라고 말하고 아래처럼 보내 주세요.\n"
+        "해외배송 모드는 현재 준비중입니다. 지금은 웹 화면에서 접수해 주세요.\n"
+        "(열리면 '해외배송 접수할게'라고 말하고 아래처럼 보내 주세요.)\n"
         "국가: 미국\n받는분: John Smith\n주소: 123 Main St, New York\n품명: T-shirt\n무게: 1.5kg\n"
         "연락처와 우편번호가 있으면 같이 보내 주세요."
     ),
@@ -787,8 +800,8 @@ def render_pickup_failure(result: "shipping_pickup.SubmitResult") -> str:
 
 def default_clarification() -> str:
     return (
-        "어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청, 해외배송 중에서 말씀해 주세요.\n"
-        "모드로 시작하려면 '택배모드 시작', '회수모드 시작', '해외모드 시작'이라고 보내도 돼요."
+        ("어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청 중에서 말씀해 주세요.\n" if not OVERSEAS_READY else "어떤 업무인지 알려 주세요. 택배접수(국내출고), 회수신청, 해외배송 중에서 말씀해 주세요.\n")
+        + ("모드로 시작하려면 '택배모드 시작', '회수모드 시작'이라고 보내도 돼요. (해외배송은 준비중이에요.)" if not OVERSEAS_READY else "모드로 시작하려면 '택배모드 시작', '회수모드 시작', '해외모드 시작'이라고 보내도 돼요.")
     )
 
 
@@ -1099,6 +1112,9 @@ async def _apply_intent(
     if action == ACTION_LIST_SAVED:
         lookup = await asyncio.to_thread(shipping_pickup.list_saved)
         return render_saved_list(lookup)
+
+    if action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain == DOMAIN_OVERSEAS and not OVERSEAS_READY:
+        return overseas_not_ready()  # 초안을 만들지 않는다.
 
     if action in (ACTION_CREATE, ACTION_PROVIDE) and intent.domain in WORK_DOMAINS:
         switched = bool(draft_domain in WORK_DOMAINS and intent.domain != draft_domain)

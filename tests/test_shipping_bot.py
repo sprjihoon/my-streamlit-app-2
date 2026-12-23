@@ -53,6 +53,12 @@ def _row_counts(db_path):
     return counts
 
 
+@pytest.fixture(autouse=True)
+def overseas_open(monkeypatch):
+    """이 파일의 해외배송 초안 흐름 테스트는 해외 기능을 연 상태에서 확인한다. (닫힌 상태는 test_shipping_pickup_bot에서 확인)"""
+    monkeypatch.setattr(shipping_bot, "OVERSEAS_READY", True)
+
+
 @pytest.fixture
 def nw(monkeypatch):
     client = MagicMock()

@@ -728,8 +728,6 @@ def _mode(uid=UID, cid=CID):
         ("회수모드 시작", "return_pickup", "회수모드"),
         ("회수 모드", "return_pickup", "회수모드"),
         ("회수신청모드 시작!", "return_pickup", "회수모드"),
-        ("해외모드 시작", "overseas", "해외모드"),
-        ("해외배송모드 시작", "overseas", "해외모드"),
     ],
 )
 def test_mode_start_commands(isolated_runtime, command, domain, label):
@@ -879,3 +877,39 @@ def test_a_real_customer_name_is_not_replaced_by_an_unrelated_saved_address(isol
     shipping_bot.clear_draft(WORKS_ID, shipping_bot.scope_channel(WORKS_ID, CID))
     reply = _start_with_alias("회수 신청할게\n받는분: 박네집\n연락처: 010-1234-5678")
     assert "수거지 고객: 박네집" in reply and "01012345678" in reply
+
+# ─────────────────────────────────────────────
+# 해외배송은 준비중
+# ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["해외모드 시작", "해외배송모드 시작", "해외모드시작", "해외시작"])
+def test_overseas_mode_says_it_is_not_ready_and_changes_nothing(isolated_runtime, epost, command):
+    say("회수 신청할게\n받는분: 홍길동")
+    reply = say(command)
+    assert "해외배송 모드는 현재 준비중입니다" in reply and "/overseas-shipping" in reply
+    assert _mode() == "none"
+    assert _draft()["domain"] == "return_pickup" and _draft()["fields"]["recipient_name"] == "홍길동"  # 진행 중인 접수는 그대로
+
+
+def test_overseas_requests_are_not_drafted_while_it_is_not_ready(isolated_runtime, epost):
+    reply = say("해외배송 접수할게")
+    assert "해외배송 모드는 현재 준비중입니다" in reply
+    assert _draft() == {}
+    say("국가: 미국\n받는분: John Smith\n주소: 123 Main St\n품명: T-shirt\n무게: 1.5kg")
+    assert _draft() == {}
+
+
+def test_guides_mark_overseas_as_coming_soon_and_other_modes_are_unaffected(isolated_runtime, epost):
+    assert "해외모드 시작 (준비중)" in say("명령어") or "해외모드 시작 (준비중)" in shipping_bot.mode_guide()
+    assert "택배모드 시작 (국내출고·택배접수)" in shipping_bot.mode_guide()
+    assert "준비중" in shipping_bot.render_help("overseas")
+    say("회수모드 시작")
+    assert _mode() == "return_pickup"
+
+
+def test_overseas_can_be_opened_with_the_switch(isolated_runtime, epost, monkeypatch):
+    monkeypatch.setattr(shipping_bot, "OVERSEAS_READY", True)
+    reply = say("해외모드 시작")
+    assert "해외모드를 시작했어요" in reply and _mode() == "overseas"
+    assert "준비중" not in shipping_bot.mode_guide()
