@@ -223,11 +223,12 @@ components:
       enum: [multi_only, multi_single, single_only]
     StartPreviewRequest:
       type: object
-      required: [cartId, mode, invoiceCount, singleToteCount, singleToteCapacity]
+      required: [cartId, mode, markStart, markEnd, singleToteCount, singleToteCapacity]
       properties:
         cartId: { type: string }
         mode: { $ref: '#/components/schemas/PickMode' }
-        invoiceCount: { type: integer }
+        markStart: { type: integer }
+        markEnd: { type: integer }
         singleToteCount: { type: integer }
         singleToteCapacity: { type: integer }
         binCapacity: { type: integer, nullable: true }

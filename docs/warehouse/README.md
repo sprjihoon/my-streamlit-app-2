@@ -1,0 +1,132 @@
+# 창고 하이브리드 카트피킹 개발 안내
+
+틸리언 기존 로그인·직원 계정을 그대로 쓴다. 입고·반품·정산 테이블은 읽거나 쓰지 않는다.
+
+화면
+
+- PC 출고 준비: `/warehouse`
+- 태블릿 피킹: `/warehouse/picking`
+- 단건 역발행: Windows PC 프로그램 `desktop/reverse_issue`
+
+## 작업 흐름
+
+```
+PC 출고 준비
+  주문 엑셀 저장 · 송장 PDF 저장 · 긴급 등록
+  서버가 합포장 송장에만 마킹 번호 부여
+  프린터 인쇄: 단건을 제외한 합포장 송장만 출력
+
+태블릿 피킹
+  출력된 합포장 송장의 시작번호·끝번호 입력
+  서버가 그 구간을 카트 빈 1..N에 자동 배정
+  상품 스캔 후 점등된 빈에 투입
+  단건은 하단 수거함에 모은다
+
+단건 역발행 PC
+  상품 스캔 → 서버가 단건 송장 1건 선택
+  저장된 PDF 출력 → 이지오토에 송장번호·바코드 입력
+```
+
+합포장과 단건을 나누는 기준은 SKU 1종, 내품 수량 1이다. 단건 송장은 미리 인쇄하지 않는다.
+
+## 번호
+
+| 번호 | 의미 |
+|---|---|
+| 원본 송장번호 | 이지어드민 PDF·엑셀의 송장번호 |
+| 마킹 번호 | 서버가 합포장에만 붙이는 연속 번호. 송장에 찍힌다 |
+| 빈 번호 | 태블릿 카트 칸. `빈 = 마킹번호 - 시작번호 + 1` |
+
+한 카트에 넣을 수 있는 합포장 송장은 최대 60장이다. 시작 화면 기본값은 30장이다.
+
+## 송장 출력
+
+- 합포장: PC **프린터 인쇄**. 서버가 마킹된 합포장 PDF를 만들고, 브라우저 인쇄 창을 연다.
+- 단건: PC 역발행 프로그램. 상품을 스캔한 뒤에만 출력한다.
+- 새 송장번호를 만들지 않는다. 업로드한 PDF 페이지만 다시 출력한다.
+
+## 단건 역발행 PC 프로그램
+
+이지오토가 설치된 Windows PC에서 실행한다. 틸리언 계정으로 로그인한다.
+
+1. 상품 바코드를 스캔한다.
+2. 서버가 `open` 단건, 또는 수거함에 담긴 `picked` 단건 중 아직 나가지 않은 1건을 잡는다.
+3. 해당 송장 PDF를 받아 A4 여백을 자르고 라벨 용지에 맞춘 뒤 출력한다.
+4. 이지오토 창에 송장번호 Enter, 바코드 Enter 순으로 넣는다.
+5. 출력과 입력이 끝나면 서버에 역발행 완료를 기록한다. 실패하면 잡은 송장을 다시 풀어 준다.
+
+합포장 바코드는 거절한다. 카트에 배정만 되고 아직 수거되지 않은 단건도 역발행하지 않는다.
+
+실행:
+
+```bat
+desktop\reverse_issue\run.bat
+```
+
+설치 파일:
+
+```bat
+desktop\reverse_issue\build.bat
+```
+
+결과: `desktop/reverse_issue/dist/TillionReverse.exe`
+
+설정 예시는 `desktop/reverse_issue/settings.json.example`이다. 운영 서버 주소, 라벨 프린터, 이지오토 창 제목, 회전값을 PC마다 저장한다.
+
+## 주요 코드
+
+| 위치 | 역할 |
+|---|---|
+| `backend/app/api/picking.py` | 피킹·마킹·인쇄·역발행 API |
+| `backend/app/services/picking/intake.py` | 엑셀·PDF 저장, 긴급 등록 |
+| `backend/app/services/picking/marking.py` | 합포장 마킹, 시작·끝 번호 구간 |
+| `backend/app/services/picking/print_job.py` | 합포장 인쇄 PDF |
+| `backend/app/services/picking/reverse_issue.py` | 단건 매칭·완료 |
+| `backend/app/services/picking/batch_planner.py` | 배치 구성, 단건 판별 |
+| `frontend/src/app/warehouse/page.tsx` | PC 출고 준비 |
+| `frontend/src/app/warehouse/picking` | 태블릿 피킹 |
+| `desktop/reverse_issue/` | 단건 역발행 PC 프로그램 |
+
+태블릿 계약 초안: `docs/warehouse/picking-api.openapi.yaml`
+
+## API
+
+인증은 기존 세션 토큰이다. query `token` 또는 `Authorization: Bearer`.
+
+| 메서드 | 경로 | 동작 |
+|---|---|---|
+| `POST` | `/picking/orders/excel` | 주문 엑셀 저장 |
+| `POST` | `/picking/orders/pdf` | 송장 PDF 저장·페이지 연결 |
+| `POST` | `/picking/marks/assign` | 합포장 마킹 |
+| `POST` | `/picking/marks/print` | 합포장 인쇄 구간 확정 |
+| `GET` | `/picking/marks/pdf` | 합포장 인쇄 PDF |
+| `POST` | `/picking/preview` | 시작 미리보기 |
+| `POST` | `/picking/batches` | 시작번호·끝번호로 빈 배정 |
+| `GET` | `/picking/reverse/queue` | 단건 역발행 대기·완료 |
+| `POST` | `/picking/reverse/scan` | 바코드로 단건 송장 1건 잡기 |
+| `GET` | `/picking/reverse/{invoice}/pdf` | 단건 송장 PDF |
+| `POST` | `/picking/reverse/{invoice}/complete` | 역발행 완료 |
+| `POST` | `/picking/reverse/{invoice}/release` | 실패 시 잡은 송장 해제 |
+| `POST` | `/picking/reverse/{invoice}/reprint` | 재출력 대상 확인 |
+
+## 로컬 확인
+
+운영 DB에 쓰지 않는다. 테스트는 `tests/conftest.py`의 임시 DB만 사용한다.
+
+```bash
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py -q
+```
+
+```bash
+# 백엔드
+uvicorn backend.app.main:app --reload --port 8000
+
+# 프론트
+cd frontend && npm run dev
+```
+
+태블릿 Mock: `/warehouse/picking?adapter=mock&print=0&latency=0&dev=1`
+
+## 배포
+
+`main`에 push하면 Vercel(프론트)과 Railway(백엔드)가 자동 배포된다. 로컬 `npm run build` 결과로 배포하지 않는다.

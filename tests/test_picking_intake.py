@@ -99,12 +99,30 @@ def test_excel_pdf_urgent_feed_tablet_batch(isolated_runtime, tmp_path):
     assert dashboard.json()["urgentOrders"] == 1
     assert dashboard.json()["missingPdf"] == 0
 
+    marked = client.post(f"/picking/marks/assign?token={token}")
+    assert marked.status_code == 200, marked.text
+    assert marked.json()["assignedCount"] == 1
+    assert marked.json()["markMin"] == 1
+
+    printed = client.post(
+        f"/picking/marks/print?token={token}",
+        json={"startNo": 1, "endNo": 1},
+    )
+    assert printed.status_code == 200, printed.text
+    printed_invoices = [item["invoiceNo"] for item in printed.json()["invoices"]]
+    assert printed_invoices == ["689012345678"]
+    assert "689012345679" not in printed_invoices
+    pdf_file = client.get(f"/picking/marks/pdf?startNo=1&endNo=1&token={token}")
+    assert pdf_file.status_code == 200
+    assert pdf_file.content[:4] == b"%PDF"
+
     preview = client.post(
         f"/picking/preview?token={token}",
         json={
             "cartId": "A01",
             "mode": "multi_single",
-            "invoiceCount": 10,
+            "markStart": 1,
+            "markEnd": 1,
             "singleToteCount": 2,
             "singleToteCapacity": 50,
         },
@@ -118,7 +136,8 @@ def test_excel_pdf_urgent_feed_tablet_batch(isolated_runtime, tmp_path):
         json={
             "cartId": "A01",
             "mode": "multi_single",
-            "invoiceCount": 10,
+            "markStart": 1,
+            "markEnd": 1,
             "singleToteCount": 2,
             "singleToteCapacity": 50,
             "requestId": "pc-start-1",
@@ -126,19 +145,9 @@ def test_excel_pdf_urgent_feed_tablet_batch(isolated_runtime, tmp_path):
     )
     assert start.status_code == 200, start.text
     snap = start.json()
-    assert snap["stage"] == "printing"
+    assert snap["stage"] == "print_ready"
     assert snap["bins"][0]["urgent"] is True
-
-    jobs = client.get(f"/picking/print-jobs?token={token}")
-    assert jobs.json()["jobs"][0]["status"] == "pending"
-
-    pdf_file = client.get(f"/picking/print-jobs/{snap['batchId']}/pdf?token={token}")
-    assert pdf_file.status_code == 200
-    assert pdf_file.content[:4] == b"%PDF"
-
-    done = client.post(f"/picking/print-jobs/{snap['batchId']}/complete?token={token}")
-    assert done.status_code == 200
-    assert done.json()["stage"] == "print_ready"
+    assert snap["bins"][0]["markNo"] == 1
 
     restored = client.get(f"/picking/batches/{snap['batchId']}?token={token}")
     assert restored.json()["stage"] == "print_ready"

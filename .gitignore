@@ -44,6 +44,14 @@ frontend/tsconfig.tsbuildinfo
 .vercel/
 *.patch
 .pytest_cache/
+frontend/.next-review/
+frontend/.next-review2/
+frontend/.next-local/
+
+# Desktop reverse-issue build
+desktop/reverse_issue/build/
+desktop/reverse_issue/dist/
+desktop/reverse_issue/settings.json
 
 .vercel
 .env*.local

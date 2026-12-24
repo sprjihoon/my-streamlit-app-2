@@ -199,7 +199,7 @@ export function PrintGate({ snap, busy, onBegin }: { snap: PickingSnapshot; busy
         카트 {snap.cart.cartId} · 배치 {snap.cart.batchNo} · {PICK_MODE_LABEL[snap.cart.mode]}
       </div>
       <div className="wp-big" data-testid="print-title">
-        {printing ? '합포장 라벨 출력 중' : noLabels ? '출력할 합포장 라벨이 없습니다' : '라벨 출력 완료'}
+        {printing ? '합포장 라벨 출력 중' : noLabels ? '출력할 합포장 라벨이 없습니다' : '마킹 송장을 빈에 꽂으세요'}
       </div>
       {!noLabels && (
         <>
@@ -216,7 +216,7 @@ export function PrintGate({ snap, busy, onBegin }: { snap: PickingSnapshot; busy
           ? 'PC에서 합포장 라벨을 출력한 뒤 출력 완료를 누르면 시작할 수 있습니다.'
           : noLabels
             ? '단건만 모드입니다. 하단 수거함만 사용합니다.'
-            : '라벨을 번호 순서대로 카트 빈에 꽂은 뒤 시작하세요.'}
+            : '출력된 송장을 시작번호부터 빈 순서대로 꽂은 뒤 시작하세요.'}
       </div>
       <button type="button" className="wp-btn is-primary" data-testid="begin-button" style={{ flex: 'none', width: 320, height: 64, fontSize: 22 }} disabled={printing || busy} onClick={onBegin}>
         {printing ? '출력 중…' : '피킹 시작'}

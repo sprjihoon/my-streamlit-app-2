@@ -132,12 +132,30 @@ def test_picking_api_scan_put_and_idempotent_retry(isolated_runtime, tmp_path):
     _seed_pdfs(db_path, ["INV-1001", "INV-1002"])
     client = TestClient(app)
 
+    marked = client.post(f"/picking/marks/assign?token={token}")
+    assert marked.status_code == 200, marked.text
+    assert marked.json()["assignedCount"] == 2
+    assert marked.json()["markMin"] == 1
+    orders = client.get(f"/picking/orders?token={token}").json()["orders"]
+    urgent = next(item for item in orders if item["invoiceNo"] == "INV-1001")
+    assert urgent["markNo"] == 1
+
+    printed = client.post(
+        f"/picking/marks/print?token={token}",
+        json={"startNo": 1, "endNo": 2},
+    )
+    assert printed.status_code == 200, printed.text
+    pdf_file = client.get(f"/picking/marks/pdf?startNo=1&endNo=2&token={token}")
+    assert pdf_file.status_code == 200
+    assert pdf_file.content[:4] == b"%PDF"
+
     preview = client.post(
         f"/picking/preview?token={token}",
         json={
             "cartId": "A01",
             "mode": "multi_single",
-            "invoiceCount": 10,
+            "markStart": 1,
+            "markEnd": 2,
             "singleToteCount": 2,
             "singleToteCapacity": 50,
             "binCapacity": None,
@@ -152,7 +170,8 @@ def test_picking_api_scan_put_and_idempotent_retry(isolated_runtime, tmp_path):
         json={
             "cartId": "A01",
             "mode": "multi_single",
-            "invoiceCount": 10,
+            "markStart": 1,
+            "markEnd": 2,
             "singleToteCount": 2,
             "singleToteCapacity": 50,
             "binCapacity": None,
@@ -162,20 +181,18 @@ def test_picking_api_scan_put_and_idempotent_retry(isolated_runtime, tmp_path):
     assert start.status_code == 200
     snap = start.json()
     batch_id = snap["batchId"]
-    assert snap["stage"] == "printing"
-    assert snap["bins"][0]["urgent"] is True
-
-    printed = client.post(f"/picking/print-jobs/{batch_id}/complete?token={token}")
-    assert printed.status_code == 200
-    snap = printed.json()
     assert snap["stage"] == "print_ready"
+    assert snap["bins"][0]["urgent"] is True
+    assert snap["bins"][0]["markNo"] == 1
+    assert snap["bins"][1]["markNo"] == 2
 
     again = client.post(
         f"/picking/batches?token={token}",
         json={
             "cartId": "A01",
             "mode": "multi_single",
-            "invoiceCount": 10,
+            "markStart": 1,
+            "markEnd": 2,
             "singleToteCount": 2,
             "singleToteCapacity": 50,
             "binCapacity": None,
@@ -225,6 +242,68 @@ def test_picking_api_scan_put_and_idempotent_retry(isolated_runtime, tmp_path):
     assert conflict.status_code == 409
 
 
+def test_mark_range_assigns_bins_from_printed_numbers(isolated_runtime, tmp_path):
+    db_path = tmp_path / "billing.db"
+    token = _seed_user(db_path)
+    _seed_orders(db_path)
+    _seed_pdfs(db_path, ["INV-1001", "INV-1002"])
+    client = TestClient(app)
+    marked = client.post(f"/picking/marks/assign?token={token}")
+    assert marked.status_code == 200
+    start = client.post(
+        f"/picking/batches?token={token}",
+        json={
+            "cartId": "A01",
+            "mode": "multi_only",
+            "markStart": 2,
+            "markEnd": 2,
+            "singleToteCount": 0,
+            "singleToteCapacity": 50,
+            "requestId": "range-2",
+        },
+    )
+    assert start.status_code == 200, start.text
+    snap = start.json()
+    assert snap["cart"]["binCount"] == 1
+    assert snap["bins"][0]["markNo"] == 2
+    assert snap["bins"][0]["invoiceTail"] == "1002"
+
+
+def test_cart_bin_limit_allows_up_to_60(isolated_runtime, tmp_path):
+    db_path = tmp_path / "billing.db"
+    token = _seed_user(db_path)
+    client = TestClient(app)
+
+    too_many = client.post(
+        f"/picking/preview?token={token}",
+        json={
+            "cartId": "A01",
+            "mode": "multi_only",
+            "markStart": 1,
+            "markEnd": 61,
+            "singleToteCount": 0,
+            "singleToteCapacity": 50,
+        },
+    )
+    assert too_many.status_code == 400
+    assert "60" in too_many.json()["detail"]["message"]
+
+    allowed = client.post(
+        f"/picking/preview?token={token}",
+        json={
+            "cartId": "A01",
+            "mode": "multi_only",
+            "markStart": 1,
+            "markEnd": 60,
+            "singleToteCount": 0,
+            "singleToteCapacity": 50,
+        },
+    )
+    assert allowed.status_code == 400
+    assert "최대" not in allowed.json()["detail"]["message"]
+    assert "마킹되지 않은" in allowed.json()["detail"]["message"]
+
+
 def test_picking_requires_login(isolated_runtime):
     client = TestClient(app)
     res = client.post(
@@ -232,7 +311,8 @@ def test_picking_requires_login(isolated_runtime):
         json={
             "cartId": "A01",
             "mode": "multi_only",
-            "invoiceCount": 10,
+            "markStart": 1,
+            "markEnd": 10,
             "singleToteCount": 0,
             "singleToteCapacity": 50,
         },

@@ -27,11 +27,11 @@ export function BinTile({
       data-testid={`bin-${bin.no}`}
       data-status={bin.status}
       data-target={bin.target}
-      aria-label={`${bin.no}번 빈 ${bin.status === 'lit' ? `${bin.target}개 넣기` : bin.status}`}
+      aria-label={`${bin.markNo ?? bin.no}번 송장 ${bin.no}번 빈 ${bin.status === 'lit' ? `${bin.target}개 넣기` : bin.status}`}
       disabled={!interactive}
       onClick={() => (bin.status === 'lit' ? onTouch(ref) : bin.status === 'done' ? onUndo(ref) : undefined)}
     >
-      <span className="wp-bin-no">{pad(bin.no)}</span>
+      <span className="wp-bin-no">{pad(bin.markNo ?? bin.no)}</span>
       <span className="wp-bin-val">{value}</span>
       {bin.status === 'lit' && bin.urgent && <span className="wp-badge is-urgent">★</span>}
       {bin.status === 'lit' && bin.overCapacity && <span className="wp-badge is-over" style={{ right: bin.urgent ? 22 : 7 }}>!</span>}
@@ -55,13 +55,14 @@ export function BinGrid({
 }) {
   const cols = Math.min(columns, Math.max(bins.length, 1));
   const rows = Math.max(1, Math.ceil(bins.length / cols));
+  const dense = bins.length > 30;
   return (
     <div
-      className="wp-grid"
+      className={`wp-grid${dense ? ' is-dense' : ''}`}
       data-testid="bin-grid"
       style={{
         gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-        gridTemplateRows: `repeat(${rows}, minmax(0, 84px))`,
+        gridTemplateRows: `repeat(${rows}, minmax(0, ${dense ? 52 : 84}px))`,
         alignContent: 'start',
       }}
     >

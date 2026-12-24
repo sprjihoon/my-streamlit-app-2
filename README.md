@@ -485,6 +485,21 @@ python -m pytest tests/test_leave_immediate.py -q
 
 ---
 
+## 창고 하이브리드 카트피킹
+
+개발 안내: [docs/warehouse/README.md](docs/warehouse/README.md)
+
+- PC `/warehouse`에서 주문 엑셀·송장 PDF·긴급을 저장하고, 서버가 합포장 송장에만 마킹한다.
+- **프린터 인쇄**는 단건을 빼고 합포장 송장만 출력한다.
+- 태블릿 `/warehouse/picking`은 출력된 시작번호·끝번호를 받아 빈을 자동 배정한다. 한 카트는 최대 60장이다.
+- 단건은 Windows PC 역발행 프로그램이 상품 스캔 후 저장된 PDF를 출력하고 이지오토에 송장번호·바코드를 넣는다.
+
+```bash
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py -q
+```
+
+---
+
 ## 개발 환경
 
 | 항목 | 값 |
@@ -547,6 +562,13 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 ---
 
 ## 변경 이력
+
+### 2026-12-24
+- **feat(warehouse): 합포장 마킹 인쇄와 단건 역발행, 카트 빈 60장**
+  - 서버가 합포장에 마킹하고, PC 프린터 인쇄는 단건을 제외한다
+  - 태블릿은 출력된 시작·끝 번호로 빈을 배정한다. 한 카트 한도는 60장이다
+  - 단건은 PC 설치형 역발행 프로그램이 스캔 후 PDF 출력과 이지오토 입력을 한다
+  - 검증: `tests/test_picking.py`, `tests/test_picking_intake.py`, `tests/test_picking_reverse.py`
 
 ### 2026-12-17
 - **fix(inbound): 받는 사람 이름은 도매처로 저장하지 않는다**

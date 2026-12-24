@@ -1,4 +1,4 @@
-"""합포장 송장 PDF를 빈 번호 순으로 묶고 번호를 찍는다. 실제 프린터 전송은 하지 않는다."""
+"""합포장 송장 PDF를 마킹 번호 순으로 묶고 번호를 찍는다. 실제 프린터 전송은 하지 않는다."""
 from __future__ import annotations
 
 import sqlite3
@@ -32,7 +32,12 @@ def missing_pdf_invoices(con: sqlite3.Connection, invoice_nos: list[str]) -> lis
     return missing
 
 
-def build_batch_print_pdf(con: sqlite3.Connection, batch_id: str, invoices: list[dict]) -> str:
+def _stamp_label(item: dict) -> str:
+    number = int(item.get("markNo") or item.get("bin") or 0)
+    return f"{number:02d}" if number < 100 else str(number)
+
+
+def _build_stamped_pdf(con: sqlite3.Connection, invoices: list[dict], filename: str) -> str:
     import fitz
 
     out = fitz.open()
@@ -44,9 +49,17 @@ def build_batch_print_pdf(con: sqlite3.Connection, batch_id: str, invoices: list
         out.insert_pdf(src, from_page=found[1], to_page=found[1])
         src.close()
         page = out[-1]
-        label = f"{int(item['bin']):02d}"
-        page.insert_text((18, 28), label, fontsize=22, color=(0.85, 0.1, 0.1))
-    path = warehouse_dir() / "print" / f"{batch_id}.pdf"
+        page.insert_text((18, 28), _stamp_label(item), fontsize=22, color=(0.85, 0.1, 0.1))
+    path = warehouse_dir() / "print" / filename
     out.save(path)
     out.close()
     return str(path)
+
+
+def build_batch_print_pdf(con: sqlite3.Connection, batch_id: str, invoices: list[dict]) -> str:
+    return _build_stamped_pdf(con, invoices, f"{batch_id}.pdf")
+
+
+def build_mark_print_pdf(con: sqlite3.Connection, start: int, end: int, invoices: list[dict]) -> str:
+    ordered = sorted(invoices, key=lambda item: int(item["markNo"]))
+    return _build_stamped_pdf(con, ordered, f"marks-{start}-{end}.pdf")

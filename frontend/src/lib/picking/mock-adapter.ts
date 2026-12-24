@@ -1,5 +1,6 @@
 import type { PickingAdapter } from './adapter';
 import {
+  MOCK_CART_MAX_BINS,
   MOCK_COLUMNS,
   MOCK_PRODUCTS,
   MOCK_URGENT_BINS,
@@ -128,7 +129,22 @@ function nextBatchNo(): string {
 
 // ─── 계획(배치 구성) ─────────────────────────────────────
 
-type PlanInput = Pick<StartRequest, 'mode' | 'invoiceCount' | 'singleToteCount' | 'singleToteCapacity'>;
+type PlanInput = Pick<StartRequest, 'mode' | 'markStart' | 'markEnd' | 'singleToteCount' | 'singleToteCapacity'>;
+
+function rangeCount(req: PlanInput): number {
+  if (req.mode === 'single_only') return 0;
+  return Math.max(0, req.markEnd - req.markStart + 1);
+}
+
+function assertRange(req: PlanInput) {
+  if (req.mode === 'single_only') return;
+  if (req.markStart < 1 || req.markEnd < req.markStart) {
+    throw new PickingApiError('validation', '시작번호와 끝번호를 확인하세요.');
+  }
+  if (rangeCount(req) > MOCK_CART_MAX_BINS) {
+    throw new PickingApiError('validation', `한 번에 사용할 수 있는 빈은 최대 ${MOCK_CART_MAX_BINS}개입니다.`);
+  }
+}
 
 function planProducts(req: PlanInput): MockProduct[] {
   const useTop = req.mode !== 'single_only';
@@ -139,7 +155,8 @@ function planProducts(req: PlanInput): MockProduct[] {
     const bins: Record<number, number> = {};
     if (useTop) {
       for (const [no, qty] of Object.entries(product.bins)) {
-        if (Number(no) <= req.invoiceCount) bins[Number(no)] = qty;
+        const markNo = Number(no);
+        if (markNo >= req.markStart && markNo <= req.markEnd) bins[markNo - req.markStart + 1] = qty;
       }
     }
     let singles = 0;
@@ -208,17 +225,20 @@ function snapshotOf(b: Batch, notice: PickingSnapshot['notice'] = null): Picking
   const product = b.stage === 'await_scan' || b.stage === 'active' ? b.products[b.currentIndex] : null;
   const totals = binTotals(b.products);
   const binCount = b.cart.mode === 'single_only' ? 0 : b.cart.binCount;
+  const markStart = b.cart.markStart ?? 1;
 
   const bins: BinState[] = [];
   for (let no = 1; no <= binCount; no++) {
     const dest = dests.find((d) => d.key === `bin:${no}`);
+    const markNo = markStart + no - 1;
     bins.push({
       no,
       status: scanned && dest ? dest.status : 'idle',
       target: dest?.target ?? 0,
       done: dest?.done ?? 0,
-      urgent: MOCK_URGENT_BINS.has(no),
-      invoiceTail: mockInvoiceTail(no),
+      urgent: MOCK_URGENT_BINS.has(markNo),
+      invoiceTail: mockInvoiceTail(markNo),
+      markNo,
       overCapacity: b.cart.binCapacity != null && (totals.get(no) || 0) > b.cart.binCapacity,
     });
   }
@@ -373,12 +393,13 @@ export function createMockAdapter(): PickingAdapter {
 
     async preview(req) {
       return simulate(false, (): PreviewResult => {
+        assertRange(req);
         const products = planProducts(req);
         const totals = binTotals(products);
         const over =
           req.binCapacity != null ? [...totals.values()].filter((total) => total > (req.binCapacity as number)).length : 0;
         return {
-          invoices: req.mode === 'single_only' ? 0 : req.invoiceCount,
+          invoices: rangeCount(req),
           products: products.length,
           singles: products.reduce((acc, p) => acc + p.singles, 0),
           stops: new Set(products.map((p) => stopKey(p.recommendedLocation))).size,
@@ -393,26 +414,30 @@ export function createMockAdapter(): PickingAdapter {
         if (existing?.seen[req.requestId]) return existing.seen[req.requestId] as PickingSnapshot;
         mockControl.calls.start += 1;
 
+        assertRange(req);
         const products = planProducts(req);
         if (products.length === 0) {
           throw new PickingApiError('validation', '배정할 주문이 없습니다. 설정을 바꿔 다시 시도하세요.');
         }
         const useTop = req.mode !== 'single_only';
         const toteCount = req.mode === 'multi_only' ? 0 : req.singleToteCount;
+        const invoiceCount = rangeCount(req);
         const batch: Batch = {
           id: `B-${Date.now()}`,
           cart: {
             cartId: req.cartId,
             batchNo: nextBatchNo(),
             mode: req.mode,
-            binCount: useTop ? req.invoiceCount : 0,
+            binCount: useTop ? invoiceCount : 0,
             columns: MOCK_COLUMNS,
             singleToteCount: toteCount,
             singleToteCapacity: req.singleToteCapacity,
             binCapacity: req.binCapacity,
+            markStart: useTop ? req.markStart : null,
+            markEnd: useTop ? req.markEnd : null,
           },
-          stage: useTop ? 'printing' : 'print_ready',
-          print: { done: 0, total: useTop ? req.invoiceCount : 0 },
+          stage: 'print_ready',
+          print: { done: invoiceCount, total: invoiceCount },
           printStartedAt: Date.now(),
           products,
           currentIndex: 0,

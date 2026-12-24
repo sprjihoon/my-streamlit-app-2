@@ -1,0 +1,13 @@
+{
+  "server_url": "https://my-streamlit-app-2-production.up.railway.app",
+  "label_printer": "",
+  "ezauto_enabled": true,
+  "ezauto_window_title": "이지오토",
+  "delay_after_tracking": 0.8,
+  "delay_after_barcode": 0.3,
+  "use_clipboard": false,
+  "label_rotation": 270,
+  "paper_width_mm": 110,
+  "paper_height_mm": 168,
+  "dry_run": false
+}

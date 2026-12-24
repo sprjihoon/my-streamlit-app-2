@@ -19,8 +19,10 @@ export const PICK_MODE_LABEL: Record<PickMode, string> = {
 export interface StartRequest {
   cartId: string;
   mode: PickMode;
-  /** 송장 장수 = 사용할 상단 빈 수 (1~카트 최대) */
-  invoiceCount: number;
+  /** 출력된 마킹 송장의 시작번호 */
+  markStart: number;
+  /** 출력된 마킹 송장의 끝번호. 구간 길이 = 사용할 상단 빈 수 */
+  markEnd: number;
   /** 단건 수거함 개수 (0~2). 합포장만 모드에서는 0 */
   singleToteCount: number;
   /** 단건 수거함 1개의 수량 용량 (기본 50) */
@@ -55,6 +57,8 @@ export interface BinState {
   urgent?: boolean;
   /** 송장 끝 4자리 (선택 표시) */
   invoiceTail?: string;
+  /** 서버가 송장에 찍은 마킹 번호 */
+  markNo?: number | null;
   /** 빈 한도 초과 경고 */
   overCapacity?: boolean;
 }
@@ -114,6 +118,8 @@ export interface CartInfo {
   singleToteCount: number;
   singleToteCapacity: number;
   binCapacity: number | null;
+  markStart?: number | null;
+  markEnd?: number | null;
 }
 
 export interface PickingSnapshot {

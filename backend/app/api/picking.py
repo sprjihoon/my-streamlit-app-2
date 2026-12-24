@@ -2,7 +2,7 @@
 
 화면은 이 모듈이 돌려주는 스냅샷만 렌더링한다.
 기존 입고·반품·정산 테이블은 읽거나 쓰지 않는다.
-실제 송장 출력과 이지오토 입력은 이 단계에서 하지 않는다.
+합포장 송장은 마킹 후 PC에서 인쇄한다. 단건 송장은 PC 역발행 프로그램이 스캔 후 출력하고 이지오토에 넘긴다.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from fastapi import APIRouter, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from backend.app.services.picking.batch_planner import OrderLine, plan_batch
+from backend.app.services.picking.batch_planner import OrderLine, plan_batch, plan_batch_by_marks
 from backend.app.services.picking.intake import (
     dashboard,
     find_urgent_candidates,
@@ -27,7 +27,23 @@ from backend.app.services.picking.intake import (
     save_excel_orders,
     save_pdf,
 )
-from backend.app.services.picking.print_job import build_batch_print_pdf, missing_pdf_invoices
+from backend.app.services.picking.marking import (
+    MAX_CART_BINS,
+    assign_combo_marks,
+    invoices_for_mark_range,
+    mark_summary,
+)
+from backend.app.services.picking.print_job import build_mark_print_pdf, missing_pdf_invoices
+from backend.app.services.picking.reverse_issue import (
+    build_reverse_pdf,
+    claim_by_barcode,
+    complete_issue,
+    list_reverse_queue,
+    mark_picked_singles,
+    release_claim,
+    reprint_payload,
+    unmark_picked_singles,
+)
 from logic.db import get_connection
 
 router = APIRouter(prefix="/picking", tags=["picking"])
@@ -39,10 +55,25 @@ SEEN_LIMIT = 40
 class StartPreviewRequest(BaseModel):
     cartId: str
     mode: str
-    invoiceCount: int
+    markStart: int = 1
+    markEnd: int = 30
     singleToteCount: int
     singleToteCapacity: int
     binCapacity: Optional[int] = None
+
+
+class MarkPrintRequest(BaseModel):
+    startNo: int = Field(ge=1)
+    endNo: int = Field(ge=1)
+
+
+class ReverseScanRequest(BaseModel):
+    requestId: str
+    barcode: str
+
+
+class ReverseInvoiceRequest(BaseModel):
+    requestId: str
 
 
 class StartRequest(StartPreviewRequest):
@@ -179,6 +210,11 @@ def ensure_picking_tables() -> None:
         _add_column(con, "wh_urgent", "name", "TEXT")
         _add_column(con, "wh_urgent", "phone", "TEXT")
         _add_column(con, "wh_urgent", "barcode", "TEXT")
+        _add_column(con, "wh_order", "mark_no", "INTEGER")
+        _add_column(con, "wh_order", "reverse_status", "TEXT")
+        _add_column(con, "wh_order", "reverse_claimed_by", "TEXT")
+        _add_column(con, "wh_order", "reverse_claimed_at", "TEXT")
+        _add_column(con, "wh_order", "reverse_issued_at", "TEXT")
         con.commit()
 
 
@@ -227,7 +263,7 @@ def _load_lines(con: sqlite3.Connection) -> list[OrderLine]:
     urgent = {row[0] for row in con.execute("SELECT invoice_no FROM wh_urgent")}
     rows = con.execute(
         """
-        SELECT o.invoice_no, l.sku, l.barcode, l.name, l.location, l.qty, o.ordered_at, o.urgent
+        SELECT o.invoice_no, l.sku, l.barcode, l.name, l.location, l.qty, o.ordered_at, o.urgent, o.mark_no
         FROM wh_order o
         JOIN wh_order_line l ON l.invoice_no = o.invoice_no
         WHERE o.status = 'open'
@@ -243,6 +279,7 @@ def _load_lines(con: sqlite3.Connection) -> list[OrderLine]:
             qty=int(row[5]),
             ordered_at=row[6],
             urgent=bool(row[7]) or row[0] in urgent,
+            mark_no=int(row[8]) if row[8] is not None else None,
         )
         for row in rows
     ]
@@ -358,6 +395,7 @@ def snapshot_of(state: dict, notice: dict | None = None) -> dict:
                 "done": dest["done"] if dest else 0,
                 "urgent": bool(invoice.get("urgent")),
                 "invoiceTail": str(invoice.get("invoiceNo") or "")[-4:] or None,
+                "markNo": invoice.get("markNo"),
                 "overCapacity": state["cart"]["binCapacity"] is not None
                 and totals.get(no, 0) > int(state["cart"]["binCapacity"]),
             }
@@ -474,13 +512,31 @@ def _plan_from_request(con: sqlite3.Connection, req: StartPreviewRequest) -> dic
     if req.mode not in {"multi_only", "multi_single", "single_only"}:
         _fail(400, "validation", "피킹 모드가 올바르지 않습니다.")
     lines = _load_lines(con)
-    planned = plan_batch(
-        lines,
-        mode=req.mode,
-        invoice_count=req.invoiceCount,
-        single_tote_count=0 if req.mode == "multi_only" else req.singleToteCount,
-        single_tote_capacity=req.singleToteCapacity,
-    )
+    if req.mode == "single_only":
+        planned = plan_batch(
+            lines,
+            mode=req.mode,
+            invoice_count=0,
+            single_tote_count=req.singleToteCount,
+            single_tote_capacity=req.singleToteCapacity,
+        )
+    else:
+        if req.markStart < 1 or req.markEnd < req.markStart:
+            _fail(400, "validation", "시작번호와 끝번호를 확인하세요.")
+        if req.markEnd - req.markStart + 1 > MAX_CART_BINS:
+            _fail(400, "validation", f"한 번에 사용할 수 있는 빈은 최대 {MAX_CART_BINS}개입니다.")
+        try:
+            invoices_for_mark_range(con, req.markStart, req.markEnd)
+            planned = plan_batch_by_marks(
+                lines,
+                mode=req.mode,
+                mark_start=req.markStart,
+                mark_end=req.markEnd,
+                single_tote_count=0 if req.mode == "multi_only" else req.singleToteCount,
+                single_tote_capacity=req.singleToteCapacity,
+            )
+        except ValueError as exc:
+            _fail(400, "validation", str(exc))
     if req.binCapacity is not None:
         totals: dict[int, int] = {}
         for product in planned["products"]:
@@ -536,30 +592,28 @@ def start_batch(
         batch_no = str(con.execute("SELECT COUNT(*) FROM wh_pick_batch").fetchone()[0] + 1).zfill(3)
         products = planned["products"]
         print_total = len(combo_invoices)
-        print_path = ""
-        if combo_invoices:
-            try:
-                print_path = build_batch_print_pdf(con, batch_id, combo_invoices)
-            except ValueError as exc:
-                con.rollback()
-                _fail(400, "validation", str(exc))
+        bin_count = (req.markEnd - req.markStart + 1) if use_top else 0
         state = {
             "batchId": batch_id,
             "version": 1,
-            "stage": "printing" if combo_invoices else "print_ready",
+            "stage": "print_ready",
             "cart": {
                 "cartId": req.cartId,
                 "batchNo": batch_no,
                 "mode": req.mode,
-                "binCount": req.invoiceCount if use_top else 0,
+                "binCount": bin_count,
                 "columns": COLUMNS,
                 "singleToteCount": tote_count,
                 "singleToteCapacity": req.singleToteCapacity,
                 "binCapacity": req.binCapacity,
+                "markStart": req.markStart if use_top else None,
+                "markEnd": req.markEnd if use_top else None,
             },
-            "print": {"done": 0 if combo_invoices else print_total, "total": print_total},
+            "print": {"done": print_total, "total": print_total},
             "products": products,
             "invoices": planned["invoices"],
+            "singleInvoices": planned["singles"],
+            "pickedSingles": [],
             "currentIndex": 0,
             "runs": [{"scanned": False, "dests": []} for _ in products],
             "totes": [
@@ -580,14 +634,6 @@ def start_batch(
         assigned = [item["invoiceNo"] for item in planned["invoices"]] + planned["singles"]
         for invoice_no in assigned:
             con.execute("UPDATE wh_order SET status = 'assigned' WHERE invoice_no = ?", (invoice_no,))
-        if combo_invoices:
-            con.execute(
-                """
-                INSERT INTO wh_print_job (batch_id, pdf_path, status, invoice_count, created_at)
-                VALUES (?, ?, 'pending', ?, ?)
-                """,
-                (batch_id, print_path, len(combo_invoices), _now()),
-            )
         _remember(con, req.requestId, batch_id, snapshot)
         _event(con, batch_id, "start", {"mode": req.mode})
         con.commit()
@@ -717,6 +763,9 @@ def put_item(
         dest["status"] = "done"
         dest["done"] = dest["target"]
         _apply_tote(state, dest["ref"], dest["done"])
+        if dest["ref"]["type"] == "tote":
+            product = state["products"][state["currentIndex"]]
+            mark_picked_singles(con, state, str(product["barcode"]), int(dest["done"]), str(dest["ref"]["id"]))
         completed, before = _complete_if_done(state)
         _event(con, batch_id, "put", {"destination": dest["key"]})
         return {
@@ -741,6 +790,9 @@ def undo_item(
         dest = _find_dest(state, req.destination)
         if dest["status"] != "done":
             _fail(400, "validation", "완료된 목적지만 취소할 수 있습니다.", snapshot_of(state))
+        if dest["ref"]["type"] == "tote":
+            product = state["products"][state["currentIndex"]]
+            unmark_picked_singles(con, state, str(product["barcode"]), int(dest["done"]), str(dest["ref"]["id"]))
         _apply_tote(state, dest["ref"], -dest["done"])
         dest["status"] = "lit"
         dest["done"] = 0
@@ -835,7 +887,9 @@ def picking_dashboard(token: Optional[str] = None, authorization: Optional[str] 
     require_user(token, authorization)
     ensure_picking_tables()
     with get_connection() as con:
-        return dashboard(con)
+        data = dashboard(con)
+        data.update(mark_summary(con))
+        return data
 
 
 @router.get("/orders")
@@ -850,11 +904,14 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                    SUM(l.qty) AS qty,
                    CASE WHEN EXISTS (
                      SELECT 1 FROM wh_pdf_page p WHERE p.invoice_no = o.invoice_no
-                   ) THEN 1 ELSE 0 END AS has_pdf
+                   ) THEN 1 ELSE 0 END AS has_pdf,
+                   o.mark_no,
+                   COUNT(DISTINCT l.sku) AS skus,
+                   o.reverse_status
             FROM wh_order o
             LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
             GROUP BY o.invoice_no
-            ORDER BY o.urgent DESC, o.ordered_at, o.invoice_no
+            ORDER BY CASE WHEN o.mark_no IS NULL THEN 1 ELSE 0 END, o.mark_no, o.urgent DESC, o.ordered_at, o.invoice_no
             """
         ).fetchall()
     return {
@@ -870,6 +927,9 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                 "lines": row[7],
                 "qty": row[8] or 0,
                 "hasPdf": bool(row[9]),
+                "markNo": int(row[10]) if row[10] is not None else None,
+                "isSingle": int(row[11] or 0) == 1 and int(row[8] or 0) == 1,
+                "reverseStatus": row[12] or "",
             }
             for row in rows
         ]
@@ -1021,3 +1081,203 @@ def complete_print_job(batch_id: str, token: Optional[str] = None, authorization
         )
         con.commit()
         return snapshot_of(state)
+
+
+@router.get("/marks")
+def get_marks(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        return mark_summary(con)
+
+
+@router.post("/marks/assign")
+def assign_marks(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        result = assign_combo_marks(con, _load_lines(con))
+        con.commit()
+        return result
+
+
+@router.post("/marks/print")
+def print_marked_invoices(
+    req: MarkPrintRequest,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        try:
+            invoices = invoices_for_mark_range(con, req.startNo, req.endNo, max_count=None)
+            path = build_mark_print_pdf(con, req.startNo, req.endNo, invoices)
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        con.execute(
+            """
+            INSERT OR REPLACE INTO wh_print_job (batch_id, pdf_path, status, invoice_count, created_at)
+            VALUES (?, ?, 'pending', ?, ?)
+            """,
+            (f"marks-{req.startNo}-{req.endNo}", path, len(invoices), _now()),
+        )
+        con.commit()
+    return {
+        "startNo": req.startNo,
+        "endNo": req.endNo,
+        "invoiceCount": len(invoices),
+        "invoices": invoices,
+    }
+
+
+@router.get("/marks/pdf")
+def download_mark_pdf(
+    startNo: int,
+    endNo: int,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    job_id = f"marks-{startNo}-{endNo}"
+    with get_connection() as con:
+        row = con.execute("SELECT pdf_path FROM wh_print_job WHERE batch_id = ?", (job_id,)).fetchone()
+        if not row or not row[0]:
+            try:
+                invoices = invoices_for_mark_range(con, startNo, endNo, max_count=None)
+                path = build_mark_print_pdf(con, startNo, endNo, invoices)
+            except ValueError as exc:
+                _fail(400, "validation", str(exc))
+            con.execute(
+                """
+                INSERT OR REPLACE INTO wh_print_job (batch_id, pdf_path, status, invoice_count, created_at)
+                VALUES (?, ?, 'pending', ?, ?)
+                """,
+                (job_id, path, len(invoices), _now()),
+            )
+            con.commit()
+            row = (path,)
+    return FileResponse(row[0], media_type="application/pdf", filename=f"marks-{startNo}-{endNo}.pdf")
+
+
+@router.get("/reverse/queue")
+def reverse_queue(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        return list_reverse_queue(con)
+
+
+@router.post("/reverse/scan")
+def reverse_scan(
+    req: ReverseScanRequest,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        cached = _seen(con, req.requestId)
+        if cached:
+            con.commit()
+            return cached
+        try:
+            payload = claim_by_barcode(con, req.barcode, user["nickname"] or user["username"])
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        _remember(con, req.requestId, None, payload)
+        con.commit()
+        return payload
+
+
+@router.get("/reverse/{invoice_no}/pdf")
+def reverse_pdf(
+    invoice_no: str,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        try:
+            reprint_payload(con, invoice_no)
+            path = build_reverse_pdf(con, invoice_no)
+        except ValueError as exc:
+            _fail(400, "validation", str(exc))
+        con.commit()
+    return FileResponse(path, media_type="application/pdf", filename=f"{invoice_no}.pdf")
+
+
+@router.post("/reverse/{invoice_no}/complete")
+def reverse_complete(
+    invoice_no: str,
+    req: ReverseInvoiceRequest,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        cached = _seen(con, req.requestId)
+        if cached:
+            con.commit()
+            return cached
+        try:
+            payload = complete_issue(con, invoice_no)
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        _remember(con, req.requestId, None, payload)
+        con.commit()
+        return payload
+
+
+@router.post("/reverse/{invoice_no}/release")
+def reverse_release(
+    invoice_no: str,
+    req: ReverseInvoiceRequest,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        cached = _seen(con, req.requestId)
+        if cached:
+            con.commit()
+            return cached
+        try:
+            payload = release_claim(con, invoice_no)
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        _remember(con, req.requestId, None, payload)
+        con.commit()
+        return payload
+
+
+@router.post("/reverse/{invoice_no}/reprint")
+def reverse_reprint(
+    invoice_no: str,
+    req: ReverseInvoiceRequest,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        cached = _seen(con, req.requestId)
+        if cached:
+            con.commit()
+            return cached
+        try:
+            payload = reprint_payload(con, invoice_no)
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        _remember(con, req.requestId, None, payload)
+        con.commit()
+        return payload

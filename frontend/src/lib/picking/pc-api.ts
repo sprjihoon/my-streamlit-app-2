@@ -37,6 +37,10 @@ export type WarehouseDashboard = {
   pdfMatched: number;
   missingPdf: number;
   pendingPrintJobs: number;
+  markedOpen?: number;
+  markMin?: number | null;
+  markMax?: number | null;
+  unmarkedCombo?: number;
 };
 
 export type WarehouseOrder = {
@@ -50,6 +54,8 @@ export type WarehouseOrder = {
   lines: number;
   qty: number;
   hasPdf: boolean;
+  markNo: number | null;
+  isSingle: boolean;
 };
 
 export type UrgentCandidate = {
@@ -124,4 +130,70 @@ export function printPdfUrl(batchId: string) {
   const url = new URL(`${API_BASE}/picking/print-jobs/${encodeURIComponent(batchId)}/pdf`);
   if (auth) url.searchParams.set('token', auth);
   return url.toString();
+}
+
+export function assignMarks() {
+  return request<{
+    assignedCount: number;
+    markedOpen: number;
+    markMin: number | null;
+    markMax: number | null;
+    unmarkedCombo: number;
+    skippedNoPdf: string[];
+  }>('/picking/marks/assign', { method: 'POST' });
+}
+
+export function printMarkedInvoices(startNo: number, endNo: number) {
+  return request<{ startNo: number; endNo: number; invoiceCount: number }>('/picking/marks/print', {
+    method: 'POST',
+    body: JSON.stringify({ startNo, endNo }),
+  });
+}
+
+export function markPdfUrl(startNo: number, endNo: number) {
+  const auth = token();
+  const url = new URL(`${API_BASE}/picking/marks/pdf`);
+  url.searchParams.set('startNo', String(startNo));
+  url.searchParams.set('endNo', String(endNo));
+  if (auth) url.searchParams.set('token', auth);
+  return url.toString();
+}
+
+export async function fetchMarkPdfBlob(startNo: number, endNo: number) {
+  const auth = token();
+  const url = new URL(markPdfUrl(startNo, endNo));
+  const headers = new Headers();
+  if (auth) headers.set('Authorization', `Bearer ${auth}`);
+  const response = await fetch(url.toString(), { headers });
+  if (!response.ok) throw new Error(await parseError(response));
+  return response.blob();
+}
+
+export function printPdfBlob(blob: Blob) {
+  const blobUrl = URL.createObjectURL(blob);
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('data-testid', 'invoice-print-frame');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const cleanup = () => {
+    window.setTimeout(() => {
+      iframe.remove();
+      URL.revokeObjectURL(blobUrl);
+    }, 60_000);
+  };
+  iframe.onload = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } catch {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    }
+    cleanup();
+  };
+  iframe.src = blobUrl;
 }

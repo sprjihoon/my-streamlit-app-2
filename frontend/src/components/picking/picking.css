@@ -239,6 +239,23 @@
   gap: 8px;
 }
 
+.wp-grid.is-dense {
+  gap: 5px;
+}
+
+.wp-grid.is-dense .wp-bin {
+  padding: 3px 6px 4px;
+  border-radius: 8px;
+}
+
+.wp-grid.is-dense .wp-bin .wp-bin-no {
+  font-size: 12px;
+}
+
+.wp-grid.is-dense .wp-bin.is-lit .wp-bin-val {
+  font-size: 18px;
+}
+
 .wp-bin {
   position: relative;
   background: #1e293b;
