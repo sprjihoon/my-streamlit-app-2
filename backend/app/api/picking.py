@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import uuid
@@ -13,7 +14,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, File, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.app.services.picking.batch_planner import OrderLine, plan_batch, plan_batch_by_marks
@@ -37,6 +38,7 @@ from backend.app.services.picking.marking import (
     print_scope_options,
     scoped_invoice_nos,
 )
+from backend.app.services.picking.live import bump_live, current_revision, ensure_live_tables, live_snapshot
 from backend.app.services.picking.print_job import build_mark_print_pdf, missing_pdf_invoices
 from backend.app.services.picking.reverse_issue import (
     build_reverse_pdf,
@@ -224,6 +226,7 @@ def ensure_picking_tables() -> None:
         _add_column(con, "wh_order", "reverse_claimed_by", "TEXT")
         _add_column(con, "wh_order", "reverse_claimed_at", "TEXT")
         _add_column(con, "wh_order", "reverse_issued_at", "TEXT")
+        ensure_live_tables(con)
         con.commit()
 
 
@@ -313,6 +316,7 @@ def _event(con: sqlite3.Connection, batch_id: str, kind: str, payload: dict | No
         "INSERT INTO wh_pick_event (batch_id, kind, payload_json, created_at) VALUES (?,?,?,?)",
         (batch_id, kind, json.dumps(payload or {}, ensure_ascii=False), _now()),
     )
+    bump_live(con, kind)
 
 
 def _load_batch(con: sqlite3.Connection, batch_id: str) -> dict:
@@ -895,8 +899,53 @@ def close_batch(batch_id: str, token: Optional[str] = None, authorization: Optio
     ensure_picking_tables()
     with get_connection() as con:
         con.execute("UPDATE wh_pick_batch SET closed = 1 WHERE batch_id = ?", (batch_id,))
+        bump_live(con, "close")
         con.commit()
     return {"ok": True}
+
+
+@router.get("/live")
+def picking_live(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        return live_snapshot(con)
+
+
+@router.get("/live/stream")
+async def picking_live_stream(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    require_user(token, authorization)
+    ensure_picking_tables()
+
+    async def events():
+        last = -1
+        idle = 0
+        while True:
+            with get_connection() as con:
+                revision = current_revision(con)["revision"]
+                payload = None
+                if revision != last:
+                    payload = live_snapshot(con)
+            if payload is not None:
+                last = int(payload["revision"])
+                idle = 0
+                yield f"event: live\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            else:
+                idle += 1
+                if idle >= 60:
+                    idle = 0
+                    yield ": ping\n\n"
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/dashboard")
@@ -977,6 +1026,7 @@ async def upload_order_excel(
         _fail(400, "validation", " / ".join(errors[:5]))
     with get_connection() as con:
         result = save_excel_orders(con, rows, filename, user["nickname"] or user["username"])
+        bump_live(con, "excel")
         con.commit()
     result["warnings"] = errors[:10]
     return result
@@ -1001,6 +1051,7 @@ async def upload_invoice_pdf(
             con.rollback()
             _fail(400, "validation", f"PDF를 저장하지 못했습니다: {exc}")
         rematch_pdf_pages(con)
+        bump_live(con, "pdf")
         con.commit()
     return result
 
@@ -1033,6 +1084,7 @@ def create_urgent(
         except ValueError as exc:
             con.rollback()
             _fail(400, "validation", str(exc))
+        bump_live(con, "urgent")
         con.commit()
     return {"ok": True, "invoiceNo": req.invoiceNo}
 
@@ -1101,6 +1153,7 @@ def complete_print_job(batch_id: str, token: Optional[str] = None, authorization
             "UPDATE wh_print_job SET status = 'done', completed_at = ? WHERE batch_id = ?",
             (_now(), batch_id),
         )
+        bump_live(con, "print")
         con.commit()
         return snapshot_of(state)
 
@@ -1155,6 +1208,7 @@ def assign_marks(
     with get_connection() as con:
         scope = scoped_invoice_nos(con, pdf_file_id=body.pdfFileId, vendor_name=body.vendorName)
         result = assign_combo_marks(con, _load_lines(con), scope)
+        bump_live(con, "mark")
         con.commit()
         return result
 
@@ -1191,6 +1245,7 @@ def print_marked_invoices(
             """,
             (job_id, path, len(invoices), _now()),
         )
+        bump_live(con, "print")
         con.commit()
     return {
         "startNo": start_no,
@@ -1268,6 +1323,7 @@ def reverse_scan(
             con.rollback()
             _fail(400, "validation", str(exc))
         _remember(con, req.requestId, None, payload)
+        bump_live(con, "reverse_scan", f"단건 역발행 스캔 {payload.get('invoiceNo')}")
         con.commit()
         return payload
 
@@ -1310,6 +1366,7 @@ def reverse_complete(
             con.rollback()
             _fail(400, "validation", str(exc))
         _remember(con, req.requestId, None, payload)
+        bump_live(con, "reverse_complete", f"단건 역발행 완료 {invoice_no}")
         con.commit()
         return payload
 
@@ -1334,6 +1391,7 @@ def reverse_release(
             con.rollback()
             _fail(400, "validation", str(exc))
         _remember(con, req.requestId, None, payload)
+        bump_live(con, "reverse_release", f"단건 역발행 해제 {invoice_no}")
         con.commit()
         return payload
 
@@ -1358,5 +1416,6 @@ def reverse_reprint(
             con.rollback()
             _fail(400, "validation", str(exc))
         _remember(con, req.requestId, None, payload)
+        bump_live(con, "reverse_reprint", f"단건 송장 재출력 {invoice_no}")
         con.commit()
         return payload

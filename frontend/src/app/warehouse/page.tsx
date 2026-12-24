@@ -76,6 +76,7 @@ export default function WarehouseDeskPage() {
       <PageHeader
         title="창고 출고 준비"
         subtitle="PC에서 주문·PDF·긴급을 저장하고, 합포장 송장을 동선 순으로 마킹해 한 번에 출력합니다. 태블릿 작업자가 출력된 시작·끝 번호를 입력합니다."
+        actions={<a href="/warehouse/live">진행 현황</a>}
       />
 
       {message && (

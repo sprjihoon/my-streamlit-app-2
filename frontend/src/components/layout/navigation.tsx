@@ -2,7 +2,7 @@ import {
   LayoutDashboard, ClipboardList, Scissors, Upload, Link2, List, DollarSign, Search,
   BarChart2, FileText, FileSpreadsheet, TrendingUp, CalendarDays,
   Calendar, Receipt, BadgeCheck, Globe, CreditCard, Package, Truck, Clock,
-  PlusCircle, Users, ScrollText, Settings, AlertTriangle, Warehouse, Tablet,
+  PlusCircle, Users, ScrollText, Settings, AlertTriangle, Warehouse, Tablet, Activity,
 } from 'lucide-react';
 import type { NavItem } from './types';
 
@@ -74,6 +74,7 @@ export const NAV_GROUPS: {
     icon: <Warehouse {...IC} />,
     items: [
       { href: '/warehouse', label: '출고 준비', icon: <Warehouse {...IC} /> },
+      { href: '/warehouse/live', label: '진행 현황', icon: <Activity {...IC} /> },
       { href: '/warehouse/picking', label: '태블릿 피킹', icon: <Tablet {...IC} /> },
     ],
   },

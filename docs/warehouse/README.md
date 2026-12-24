@@ -5,6 +5,7 @@
 화면
 
 - PC 출고 준비: `/warehouse`
+- PC 진행 현황: `/warehouse/live`
 - 태블릿 피킹: `/warehouse/picking`
 - 단건 역발행: Windows PC 프로그램 `desktop/reverse_issue`
 
@@ -86,7 +87,9 @@ desktop\reverse_issue\build.bat
 | `backend/app/services/picking/reverse_issue.py` | 단건 매칭·완료 |
 | `backend/app/services/picking/batch_planner.py` | 배치 구성, 단건 판별 |
 | `frontend/src/app/warehouse/page.tsx` | PC 출고 준비 |
+| `frontend/src/app/warehouse/live/page.tsx` | PC 진행 현황 |
 | `frontend/src/app/warehouse/picking` | 태블릿 피킹 |
+| `backend/app/services/picking/live.py` | 진행 스냅샷·실시간 갱신 |
 | `desktop/reverse_issue/` | 단건 역발행 PC 프로그램 |
 
 태블릿 계약 초안: `docs/warehouse/picking-api.openapi.yaml`
@@ -104,6 +107,8 @@ desktop\reverse_issue\build.bat
 | `GET` | `/picking/marks/pdf` | 합포장 인쇄 PDF |
 | `POST` | `/picking/preview` | 시작 미리보기 |
 | `POST` | `/picking/batches` | 시작번호·끝번호로 빈 배정 |
+| `GET` | `/picking/live` | 출고·피킹·역발행 진행 스냅샷 |
+| `GET` | `/picking/live/stream` | 작업이 바뀔 때 진행 스냅샷을 보내는 실시간 연결 |
 | `GET` | `/picking/reverse/queue` | 단건 역발행 대기·완료 |
 | `POST` | `/picking/reverse/scan` | 바코드로 단건 송장 1건 잡기 |
 | `GET` | `/picking/reverse/{invoice}/pdf` | 단건 송장 PDF |
@@ -116,7 +121,7 @@ desktop\reverse_issue\build.bat
 운영 DB에 쓰지 않는다. 테스트는 `tests/conftest.py`의 임시 DB만 사용한다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py -q
 ```
 
 ```bash

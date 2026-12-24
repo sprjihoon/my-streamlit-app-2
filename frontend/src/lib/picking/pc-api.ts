@@ -87,8 +87,85 @@ export type PrintJob = {
   cartId: string | null;
 };
 
+export type LiveBin = {
+  no: number;
+  status: string;
+  markNo?: number | null;
+  invoiceTail?: string | null;
+};
+
+export type LiveBatch = {
+  batchId: string;
+  cartId: string;
+  batchNo?: string;
+  worker: string;
+  stage: string;
+  stageLabel: string;
+  markStart?: number | null;
+  markEnd?: number | null;
+  binCount: number;
+  productName: string;
+  barcode: string;
+  location: string;
+  productIndex: { current: number; total: number };
+  progress: { doneProducts: number; totalProducts: number; doneUnits: number; totalUnits: number };
+  bins: LiveBin[];
+  totes: { id: string; label: string; filled: number; capacity: number }[];
+};
+
+export type LiveReverseItem = {
+  invoiceNo: string;
+  barcode?: string;
+  name?: string;
+  recipientName?: string;
+  reverseStatus?: string;
+  status?: string;
+};
+
+export type WarehouseLive = {
+  revision: number;
+  kind: string;
+  updatedAt: string;
+  outbound: {
+    openOrders: number;
+    urgentOrders: number;
+    missingPdf: number;
+    markedOpen?: number;
+    unmarkedCombo?: number;
+    comboOpen: number;
+    comboAssigned: number;
+    singleOpen: number;
+    singleAssigned: number;
+    singlePicked: number;
+    singleIssued: number;
+    markMin?: number | null;
+    markMax?: number | null;
+  };
+  picking: { activeCount: number; batches: LiveBatch[] };
+  reverse: {
+    pendingCount: number;
+    claimedCount: number;
+    issuedCount: number;
+    pending: LiveReverseItem[];
+    claimed: LiveReverseItem[];
+    issued: LiveReverseItem[];
+  };
+  events: { kind: string; message: string; createdAt: string }[];
+};
+
 export function getDashboard() {
   return request<WarehouseDashboard>('/picking/dashboard');
+}
+
+export function getLive() {
+  return request<WarehouseLive>('/picking/live');
+}
+
+export function liveStreamUrl() {
+  const auth = token();
+  const url = new URL(`${API_BASE}/picking/live/stream`);
+  if (auth) url.searchParams.set('token', auth);
+  return url.toString();
 }
 
 export function getOrders() {
