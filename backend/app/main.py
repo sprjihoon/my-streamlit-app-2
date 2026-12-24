@@ -38,6 +38,7 @@ from backend.app.api.employment_contracts import router as employment_contracts_
 from backend.app.api.payroll_ledgers import router as payroll_ledgers_router, ensure_payroll_tables
 from backend.app.api.payroll_slips import router as payroll_slips_router
 from backend.app.api.part_time import router as part_time_router
+from backend.app.api.picking import router as picking_router, ensure_picking_tables
 from backend.app.services.journal_move import router as journal_move_router
 from backend.app.config import settings
 
@@ -95,6 +96,7 @@ app.include_router(employment_contracts_router)
 app.include_router(payroll_ledgers_router)
 app.include_router(payroll_slips_router)
 app.include_router(part_time_router)
+app.include_router(picking_router)
 app.include_router(journal_move_router)
 
 
@@ -161,6 +163,7 @@ async def startup_event():
     ensure_inbound_tables()
     ensure_contract_tables()
     ensure_payroll_tables()
+    ensure_picking_tables()
     # 스케줄러 시작 (평일 오전 10시 인사)
     from backend.app.services.scheduler import start_scheduler
     start_scheduler()

@@ -31,6 +31,8 @@ export default function RootLayout({
   const isSharePage = pathname.startsWith('/share/');
   const isContractPrint = pathname.startsWith('/employment-contracts/print');
   const isPrintPage = pathname.startsWith('/overseas-print/') || isContractPrint;
+  // 창고 피킹 태블릿 화면: 로그인은 기존 방식 그대로 확인하되, 사이드바 없이 전체 화면을 쓴다.
+  const isPickingPage = pathname === '/warehouse/picking' || pathname.startsWith('/warehouse/picking/');
 
   useEffect(() => {
     if (isLoginPage || isPublicPage || isMobileWorkPage || isSharePage || isPrintPage) {
@@ -116,6 +118,22 @@ export default function RootLayout({
             <p>로딩 중...</p>
           </div>
         </body>
+      </html>
+    );
+  }
+
+  if (isPickingPage) {
+    return (
+      <html lang="ko">
+        <head>
+          <title>틸리언 피킹</title>
+          <link rel="icon" href="/favicon.png" type="image/png" />
+          <link rel="manifest" href="/warehouse-picking.webmanifest" />
+          <meta name="theme-color" content="#101827" />
+          <meta name="mobile-web-app-capable" content="yes" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+        </head>
+        <body style={{ margin: 0, background: '#101827' }}>{children}</body>
       </html>
     );
   }

@@ -1,0 +1,905 @@
+/*
+ * 틸리언 하이브리드 카트피킹 - 태블릿 화면
+ * 기획안 그림 1·2(1024×600)를 기준 좌표계로 삼아 px로 작성하고,
+ * 화면 크기에 맞춰 .wp-stage 전체를 scale 한다. (.wp- 접두사로 기존 스타일과 분리)
+ */
+
+.wp-root {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: #101827;
+  color: #f1f5f9;
+  overflow: hidden;
+  font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wp-root *,
+.wp-root *::before,
+.wp-root *::after {
+  box-sizing: border-box;
+}
+
+:where(.wp-root) button {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wp-root button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+.wp-root button:disabled {
+  cursor: default;
+}
+
+.wp-root .wp-btn:disabled {
+  opacity: 0.45;
+}
+
+.wp-root input {
+  font: inherit;
+}
+
+.wp-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: top left;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 25px 12px;
+  gap: 8px;
+}
+
+.wp-muted {
+  color: #94a3b8;
+}
+
+/* ── 헤더 ─────────────────────────────────────────────── */
+.wp-header {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  flex: none;
+  gap: 16px;
+}
+
+.wp-title {
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.wp-header-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.wp-header-center .wp-next {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wp-header-center .wp-next b {
+  color: #cbd5e1;
+  font-weight: 500;
+}
+
+.wp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #1e293b;
+  font-size: 13px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.wp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+  flex: none;
+}
+.wp-dot.is-on {
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+.wp-dot.is-off {
+  background: #ef4444;
+}
+
+.wp-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.wp-menu-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #1e293b;
+  color: #cbd5e1;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  line-height: 1;
+}
+
+/* ── 상품 카드 ────────────────────────────────────────── */
+.wp-card {
+  position: relative;
+  flex: none;
+  height: 96px;
+  background: #1e293b;
+  border-radius: 12px;
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+}
+
+.wp-loc {
+  font-size: 14px;
+  color: #60a5fa;
+  letter-spacing: 0.02em;
+}
+.wp-loc .wp-loc-alt {
+  color: #94a3b8;
+  margin-left: 10px;
+}
+.wp-loc .wp-loc-rec {
+  color: #fbbf24;
+  font-size: 12px;
+  margin-left: 6px;
+}
+
+.wp-name {
+  font-size: 25px;
+  line-height: 1.25;
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wp-sku {
+  font-size: 14px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.wp-card-left {
+  min-width: 0;
+  flex: 1;
+}
+
+.wp-total {
+  text-align: center;
+  padding-left: 20px;
+  flex: none;
+  min-width: 170px;
+}
+.wp-total .wp-total-label {
+  font-size: 14px;
+  color: #e2e8f0;
+}
+.wp-total .wp-total-value {
+  font-size: 34px;
+  line-height: 1.1;
+}
+
+/* ── 섹션 제목 ────────────────────────────────────────── */
+.wp-section {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex: none;
+  font-size: 16px;
+  padding: 0 2px;
+  margin-top: 2px;
+}
+.wp-section .wp-section-sub {
+  font-size: 14px;
+  color: #94a3b8;
+}
+
+/* ── 상단 빈 그리드 ───────────────────────────────────── */
+.wp-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.wp-bin {
+  position: relative;
+  background: #1e293b;
+  border-radius: 10px;
+  color: #94a3b8;
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 5px 10px 6px;
+  min-height: 0;
+  transition: background 0.15s, transform 0.1s;
+}
+
+.wp-bin .wp-bin-no {
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.wp-bin .wp-bin-val {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  color: #94a3b8;
+}
+
+.wp-bin .wp-bin-tail {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.wp-bin.is-lit {
+  background: #22c55e;
+  color: #052e16;
+}
+.wp-bin.is-lit .wp-bin-val {
+  font-size: 26px;
+  color: #052e16;
+}
+.wp-bin.is-lit:active {
+  transform: scale(0.96);
+  background: #16a34a;
+}
+
+.wp-bin.is-done {
+  color: #94a3b8;
+}
+.wp-bin.is-done .wp-bin-val {
+  font-size: 14px;
+}
+
+.wp-bin.is-held {
+  background: repeating-linear-gradient(135deg, #3b2f0a 0 8px, #2b2209 8px 16px);
+  color: #fbbf24;
+}
+.wp-bin.is-held .wp-bin-val {
+  font-size: 14px;
+  color: #fbbf24;
+}
+
+.wp-bin .wp-badge {
+  position: absolute;
+  top: 3px;
+  right: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+.wp-bin .wp-badge.is-urgent {
+  color: #b45309;
+}
+.wp-bin .wp-badge.is-over {
+  color: #dc2626;
+}
+.wp-bin:not(.is-lit) .wp-badge.is-urgent {
+  color: #fbbf24;
+}
+
+/* ── 하단 단건 수거함 ─────────────────────────────────── */
+.wp-totes {
+  flex: none;
+  height: 70px;
+  display: flex;
+  gap: 8px;
+}
+.wp-totes.is-large {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.wp-tote {
+  flex: 1;
+  min-width: 0;
+  border-radius: 12px;
+  background: #1e293b;
+  color: #94a3b8;
+  padding: 0 18px;
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+  overflow: hidden;
+  transition: background 0.15s, transform 0.1s;
+}
+
+.wp-tote .wp-tote-title {
+  font-size: 22px;
+  line-height: 1.2;
+  color: inherit;
+}
+.wp-tote .wp-tote-sub {
+  font-size: 14px;
+  margin-top: 2px;
+  opacity: 0.9;
+}
+.wp-tote .wp-tote-qty {
+  font-size: 34px;
+  line-height: 1;
+}
+
+.wp-tote.is-lit {
+  background: #2563eb;
+  color: #fff;
+}
+.wp-tote.is-lit:active {
+  transform: scale(0.98);
+  background: #1d4ed8;
+}
+.wp-tote.is-done {
+  background: #1e3a8a;
+  color: #bfdbfe;
+}
+.wp-tote.is-done .wp-tote-qty {
+  font-size: 20px;
+}
+.wp-tote.is-held {
+  background: repeating-linear-gradient(135deg, #3b2f0a 0 8px, #2b2209 8px 16px);
+  color: #fbbf24;
+}
+.wp-tote.is-held .wp-tote-qty {
+  font-size: 20px;
+}
+
+.wp-tote-fill {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.55);
+  border-radius: 0 4px 0 0;
+}
+.wp-tote.is-near-full .wp-tote-fill {
+  background: #fbbf24;
+}
+.wp-totes.is-large .wp-tote .wp-tote-title {
+  font-size: 34px;
+}
+.wp-totes.is-large .wp-tote .wp-tote-qty {
+  font-size: 64px;
+}
+.wp-totes.is-large .wp-tote .wp-tote-sub {
+  font-size: 18px;
+}
+
+/* ── 진행률 ───────────────────────────────────────────── */
+.wp-progress {
+  flex: none;
+}
+.wp-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 16px;
+  padding: 0 2px;
+}
+.wp-progress-head .wp-progress-val {
+  font-size: 14px;
+  color: #f1f5f9;
+}
+.wp-progress-head .wp-progress-held {
+  color: #fbbf24;
+  margin-left: 8px;
+}
+.wp-bar {
+  height: 9px;
+  margin-top: 5px;
+  background: #334155;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+}
+.wp-bar-fill {
+  height: 100%;
+  background: #22c55e;
+  transition: width 0.25s ease;
+}
+.wp-bar-held {
+  height: 100%;
+  background: #f59e0b;
+  transition: width 0.25s ease;
+}
+
+/* ── 하단 안내줄 ──────────────────────────────────────── */
+.wp-footer {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+}
+.wp-footer .wp-foot-btn {
+  display: inline-flex !important;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.wp-footer .wp-foot-btn:active {
+  background: #1e293b;
+}
+.wp-guide {
+  flex: 1;
+  text-align: center;
+  color: #f8fafc;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-guide.is-ok {
+  color: #4ade80;
+}
+.wp-guide.is-warn {
+  color: #fbbf24;
+}
+.wp-guide.is-error {
+  color: #f87171;
+}
+.wp-guide .wp-saving {
+  color: #94a3b8;
+  font-weight: 400;
+  margin-left: 10px;
+}
+
+/* ── 전환 연출 ────────────────────────────────────────── */
+.wp-complete {
+  position: absolute;
+  inset: 0;
+  background: rgba(34, 197, 94, 0.94);
+  color: #052e16;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  font-size: 26px;
+  font-weight: 700;
+  animation: wp-fade-in 0.15s ease-out;
+}
+.wp-complete small {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+@keyframes wp-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes wp-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.wp-slide {
+  animation: wp-slide-in 0.28s ease-out;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ── 스캐너 포커스 ────────────────────────────────────── */
+.wp-scan-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+}
+
+/* ── 알림 바 ──────────────────────────────────────────── */
+.wp-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 52px;
+  transform: translateX(-50%);
+  z-index: 20;
+  min-width: 360px;
+  max-width: 760px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #7f1d1d;
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.wp-toast.is-info {
+  background: #1e3a8a;
+}
+.wp-toast span {
+  flex: 1;
+}
+.wp-toast .wp-toast-btn {
+  display: inline-flex !important;
+  align-items: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.2);
+  font-weight: 700;
+}
+
+/* ── 다이얼로그 ───────────────────────────────────────── */
+.wp-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(2, 6, 23, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wp-dialog {
+  width: 620px;
+  max-width: calc(100% - 40px);
+  max-height: calc(100% - 24px);
+  overflow: hidden;
+  background: #1e293b;
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+}
+.wp-dialog h2 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.wp-dialog-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.wp-dialog .wp-dialog-desc {
+  color: #94a3b8;
+  font-size: 14px;
+  margin-bottom: 14px;
+}
+.wp-dialog-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+.wp-btn {
+  flex: 1;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+  border-radius: 12px;
+  background: #334155;
+  color: #f1f5f9;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 0 18px;
+  text-align: center;
+}
+.wp-btn.is-primary {
+  background: #22c55e;
+  color: #052e16;
+}
+.wp-btn.is-blue {
+  background: #2563eb;
+  color: #fff;
+}
+.wp-btn.is-warn {
+  background: #f59e0b;
+  color: #451a03;
+}
+.wp-btn.is-small {
+  height: 40px;
+  font-size: 15px;
+  flex: none;
+}
+
+.wp-field {
+  margin-bottom: 14px;
+}
+.wp-field > label,
+.wp-label {
+  display: block;
+  font-size: 14px;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+.wp-seg {
+  display: flex;
+  gap: 8px;
+}
+.wp-seg button {
+  flex: 1;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #cbd5e1;
+  font-size: 16px;
+  border: 2px solid transparent;
+}
+.wp-seg button.is-on {
+  border-color: #22c55e;
+  color: #4ade80;
+  background: #052e16;
+}
+.wp-stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wp-stepper .wp-step-btn {
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  background: #334155;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+}
+.wp-stepper .wp-step-val {
+  min-width: 70px;
+  text-align: center;
+  font-size: 24px;
+  font-weight: 700;
+}
+.wp-stepper .wp-chip {
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #cbd5e1;
+  display: flex !important;
+  align-items: center;
+}
+.wp-stepper .wp-chip.is-on {
+  background: #052e16;
+  color: #4ade80;
+}
+
+.wp-row {
+  display: flex;
+  gap: 18px;
+}
+.wp-row > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.wp-check {
+  display: flex !important;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #0f172a;
+  margin-bottom: 8px;
+  font-size: 16px;
+}
+.wp-check .wp-box {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 2px solid #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: #052e16;
+  flex: none;
+}
+.wp-check.is-on .wp-box {
+  background: #f59e0b;
+  border-color: #f59e0b;
+}
+.wp-check .wp-check-qty {
+  margin-left: auto;
+  font-weight: 700;
+}
+
+.wp-note {
+  font-size: 13px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+.wp-note.is-warn {
+  color: #fbbf24;
+}
+
+/* ── 시작/출력/완료 화면 ──────────────────────────────── */
+.wp-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+.wp-panel-col {
+  flex: 1;
+  min-width: 0;
+  background: #1e293b;
+  border-radius: 12px;
+  padding: 16px 18px;
+  overflow: auto;
+}
+.wp-preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.wp-preview > div {
+  background: #0f172a;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.wp-preview b {
+  display: block;
+  font-size: 28px;
+  font-weight: 600;
+  margin-top: 2px;
+}
+.wp-preview span {
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.wp-center {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+}
+.wp-center .wp-big {
+  font-size: 44px;
+  font-weight: 700;
+}
+.wp-center .wp-bar {
+  width: 520px;
+  height: 14px;
+}
+.wp-stats {
+  display: flex;
+  gap: 14px;
+}
+.wp-stats > div {
+  background: #1e293b;
+  border-radius: 12px;
+  padding: 14px 24px;
+  min-width: 150px;
+}
+.wp-stats b {
+  display: block;
+  font-size: 34px;
+  font-weight: 600;
+}
+.wp-stats span {
+  color: #94a3b8;
+  font-size: 14px;
+}
+.wp-handoff {
+  display: flex;
+  gap: 14px;
+  width: 640px;
+}
+
+/* ── 개발 패널 ────────────────────────────────────────── */
+/* 화면 위를 가리지 않도록 헤더 아래 한 줄로 끼워 넣는다 */
+.wp-dev {
+  flex: none;
+  height: 30px;
+  background: #0f172a;
+  border: 1px dashed #92400e;
+  border-radius: 8px;
+  padding: 0 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.wp-dev h3 {
+  margin: 0;
+  font-size: 12px;
+  color: #fbbf24;
+}
+.wp-dev button {
+  display: inline-flex !important;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  background: #334155;
+  border-radius: 6px;
+}
+.wp-dev button:disabled {
+  opacity: 0.4;
+}
+.wp-dev .wp-dev-info {
+  color: #94a3b8;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wp-splash {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  font-size: 18px;
+}

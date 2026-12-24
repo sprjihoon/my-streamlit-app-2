@@ -82,6 +82,24 @@ const nextConfig = {
         ],
       },
       {
+        // 피킹 PWA 서비스 워커는 /warehouse/picking 범위만 제어한다. 주문 데이터는 캐시하지 않는다.
+        source: '/warehouse-picking-sw.js',
+        headers: [
+          {
+            key: 'Service-Worker-Allowed',
+            value: '/warehouse/picking',
+          },
+          {
+            key: 'Cache-Control',
+            value: 'no-cache',
+          },
+          {
+            key: 'Content-Type',
+            value: 'application/javascript; charset=utf-8',
+          },
+        ],
+      },
+      {
         // 그 외 페이지는 iframe 차단
         source: '/((?!estimate|inbound).*)',
         headers: [

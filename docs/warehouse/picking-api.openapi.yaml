@@ -1,0 +1,343 @@
+openapi: 3.0.3
+info:
+  title: Tillion Hybrid Cart Picking API
+  version: 0.1.0
+  description: |
+    태블릿 피킹 화면과 서버 사이의 계약 초안.
+    화면은 이 응답의 스냅샷만 렌더링한다.
+    인증은 기존 틸리언 세션 토큰을 query `token` 또는 `Authorization: Bearer` 로 보낸다.
+    변경 요청은 requestId(멱등)와 expectedVersion을 함께 보낸다.
+servers:
+  - url: http://localhost:8000
+paths:
+  /picking/preview:
+    post:
+      summary: 시작 화면 미리보기
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartPreviewRequest'
+      responses:
+        '200':
+          description: 예상 작업량
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewResult'
+  /picking/batches:
+    post:
+      summary: 배치 확정
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartRequest'
+      responses:
+        '200':
+          description: 배치 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PickingSnapshot'
+  /picking/batches/{batchId}:
+    get:
+      summary: 새로고침/재접속 복원
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: 현재 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PickingSnapshot'
+        '404':
+          description: 작업 없음
+  /picking/batches/{batchId}/begin:
+    post:
+      summary: 출력 완료 후 피킹 시작
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionedRequest'
+      responses:
+        '200':
+          description: 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PickingSnapshot'
+  /picking/batches/{batchId}/scan:
+    post:
+      summary: 상품 바코드 스캔
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScanRequest'
+      responses:
+        '200':
+          description: 스캔 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanResponse'
+  /picking/batches/{batchId}/put:
+    post:
+      summary: 빈/수거함 터치 투입
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutRequest'
+      responses:
+        '200':
+          description: 투입 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PutResponse'
+  /picking/batches/{batchId}/undo:
+    post:
+      summary: 투입 취소
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UndoRequest'
+      responses:
+        '200':
+          description: 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PickingSnapshot'
+  /picking/batches/{batchId}/hold:
+    post:
+      summary: 결품/보류
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HoldRequest'
+      responses:
+        '200':
+          description: 보류 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PutResponse'
+  /picking/batches/{batchId}/stop-single:
+    post:
+      summary: 단건 수거 중지
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionedRequest'
+      responses:
+        '200':
+          description: 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PickingSnapshot'
+  /picking/batches/{batchId}/handoff:
+    post:
+      summary: 상단/하단 인계
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandoffRequest'
+      responses:
+        '200':
+          description: 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PickingSnapshot'
+  /picking/batches/{batchId}/close:
+    post:
+      summary: 작업 종료
+      parameters:
+        - $ref: '#/components/parameters/Token'
+        - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: 종료
+components:
+  parameters:
+    Token:
+      name: token
+      in: query
+      required: false
+      schema:
+        type: string
+    BatchId:
+      name: batchId
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    PickMode:
+      type: string
+      enum: [multi_only, multi_single, single_only]
+    StartPreviewRequest:
+      type: object
+      required: [cartId, mode, invoiceCount, singleToteCount, singleToteCapacity]
+      properties:
+        cartId: { type: string }
+        mode: { $ref: '#/components/schemas/PickMode' }
+        invoiceCount: { type: integer }
+        singleToteCount: { type: integer }
+        singleToteCapacity: { type: integer }
+        binCapacity: { type: integer, nullable: true }
+    StartRequest:
+      allOf:
+        - $ref: '#/components/schemas/StartPreviewRequest'
+        - type: object
+          required: [requestId]
+          properties:
+            requestId: { type: string }
+    VersionedRequest:
+      type: object
+      required: [requestId, expectedVersion]
+      properties:
+        requestId: { type: string }
+        expectedVersion: { type: integer }
+    ScanRequest:
+      allOf:
+        - $ref: '#/components/schemas/VersionedRequest'
+        - type: object
+          required: [barcode]
+          properties:
+            barcode: { type: string }
+    DestinationRef:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [bin, tote] }
+        id: {}
+    PutRequest:
+      allOf:
+        - $ref: '#/components/schemas/VersionedRequest'
+        - type: object
+          required: [destination, qty]
+          properties:
+            destination: { $ref: '#/components/schemas/DestinationRef' }
+            qty: { type: integer }
+    UndoRequest:
+      allOf:
+        - $ref: '#/components/schemas/VersionedRequest'
+        - type: object
+          required: [destination]
+          properties:
+            destination: { $ref: '#/components/schemas/DestinationRef' }
+    HoldRequest:
+      allOf:
+        - $ref: '#/components/schemas/VersionedRequest'
+        - type: object
+          required: [destinations, pickedQty, reason]
+          properties:
+            destinations:
+              type: array
+              items: { $ref: '#/components/schemas/DestinationRef' }
+            pickedQty: { type: integer }
+            reason: { type: string }
+    HandoffRequest:
+      allOf:
+        - $ref: '#/components/schemas/VersionedRequest'
+        - type: object
+          required: [part]
+          properties:
+            part: { type: string, enum: [top, bottom] }
+    PreviewResult:
+      type: object
+      required: [invoices, products, singles, stops, overCapacityInvoices]
+      properties:
+        invoices: { type: integer }
+        products: { type: integer }
+        singles: { type: integer }
+        stops: { type: integer }
+        overCapacityInvoices: { type: integer }
+    PickingSnapshot:
+      type: object
+      required: [batchId, version, stage, cart, print, productIndex, bins, totes, progress]
+      properties:
+        batchId: { type: string }
+        version: { type: integer }
+        stage:
+          type: string
+          enum: [printing, print_ready, await_scan, active, batch_done]
+        cart: { type: object }
+        print:
+          type: object
+          properties:
+            done: { type: integer }
+            total: { type: integer }
+        product: { type: object, nullable: true }
+        next: { type: object, nullable: true }
+        productIndex: { type: object }
+        bins: { type: array, items: { type: object } }
+        totes: { type: array, items: { type: object } }
+        progress: { type: object }
+        singleStopped: { type: boolean }
+        handedOff: { type: object }
+        summary: { type: object }
+        notice: { type: object, nullable: true }
+    ScanResponse:
+      type: object
+      required: [snapshot, result, message]
+      properties:
+        snapshot: { $ref: '#/components/schemas/PickingSnapshot' }
+        result: { type: string, enum: [ok, mismatch, duplicate, not_ready] }
+        message: { type: string }
+    PutResponse:
+      type: object
+      required: [snapshot, productCompleted, completedSnapshot]
+      properties:
+        snapshot: { $ref: '#/components/schemas/PickingSnapshot' }
+        productCompleted: { type: boolean }
+        completedSnapshot:
+          allOf:
+            - $ref: '#/components/schemas/PickingSnapshot'
+          nullable: true

@@ -1,0 +1,12 @@
+{
+  "name": "틸리언 피킹",
+  "short_name": "틸리언 피킹",
+  "description": "틸리언 하이브리드 카트피킹 태블릿 화면",
+  "start_url": "/warehouse/picking",
+  "scope": "/warehouse/picking",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#101827",
+  "theme_color": "#101827",
+  "icons": [{ "src": "/favicon.png", "sizes": "116x116", "type": "image/png" }]
+}
