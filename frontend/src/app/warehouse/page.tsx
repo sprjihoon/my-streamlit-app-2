@@ -15,6 +15,7 @@ import {
   searchUrgent,
   uploadExcel,
   uploadPdf,
+  type PrintScope,
   type UrgentCandidate,
   type WarehouseDashboard,
   type WarehouseOrder,
@@ -27,20 +28,27 @@ export default function WarehouseDeskPage() {
   const [busy, setBusy] = useState('');
   const [urgent, setUrgent] = useState({ name: '', phone: '', barcode: '', invoiceNo: '' });
   const [candidates, setCandidates] = useState<UrgentCandidate[]>([]);
-  const [printStart, setPrintStart] = useState(1);
-  const [printEnd, setPrintEnd] = useState(30);
-  const [printRangeReady, setPrintRangeReady] = useState(false);
+  const [printKind, setPrintKind] = useState<'all' | 'pdf' | 'vendor'>('all');
+  const [pdfFileId, setPdfFileId] = useState<number | ''>('');
+  const [vendorName, setVendorName] = useState('');
+
+  const printScope = (): PrintScope => {
+    if (printKind === 'pdf' && pdfFileId) return { pdfFileId };
+    if (printKind === 'vendor' && vendorName) return { vendorName };
+    return {};
+  };
 
   const refresh = useCallback(async () => {
     const [nextDashboard, nextOrders] = await Promise.all([getDashboard(), getOrders()]);
     setDashboard(nextDashboard);
     setOrders(nextOrders.orders);
-    if (!printRangeReady && nextDashboard.markMin != null && nextDashboard.markMax != null) {
-      setPrintStart(nextDashboard.markMin);
-      setPrintEnd(nextDashboard.markMax);
-      setPrintRangeReady(true);
+    if (!pdfFileId && nextDashboard.pdfBatches?.length) {
+      setPdfFileId(nextDashboard.pdfBatches[nextDashboard.pdfBatches.length - 1].fileId);
     }
-  }, [printRangeReady]);
+    if (!vendorName && nextDashboard.vendors?.length) {
+      setVendorName(nextDashboard.vendors[0].name);
+    }
+  }, [pdfFileId, vendorName]);
 
   useEffect(() => {
     void refresh().catch((error: Error) => setMessage({ type: 'error', text: error.message }));
@@ -67,7 +75,7 @@ export default function WarehouseDeskPage() {
     <div>
       <PageHeader
         title="창고 출고 준비"
-        subtitle="PC에서 주문·PDF·긴급을 저장하고 서버가 합포장 송장에 번호를 마킹합니다. 출력한 뒤 태블릿에서 시작·끝 번호를 입력합니다."
+        subtitle="PC에서 주문·PDF·긴급을 저장하고, 합포장 송장을 동선 순으로 마킹해 한 번에 출력합니다. 태블릿 작업자가 출력된 시작·끝 번호를 입력합니다."
       />
 
       {message && (
@@ -92,7 +100,7 @@ export default function WarehouseDeskPage() {
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
         <Card title="주문정보 엑셀 저장">
-          <p>송장번호, 바코드, 상품명, 수량, 로케이션이 있는 엑셀을 저장합니다. 기존 입고 업로드와는 별도입니다.</p>
+          <p>송장번호, 바코드, 상품명, 수량, 로케이션이 있는 엑셀을 저장합니다. 업체명·판매처 컬럼이 있으면 업체별 출력에 사용합니다.</p>
           <input
             data-testid="excel-input"
             type="file"
@@ -202,8 +210,8 @@ export default function WarehouseDeskPage() {
 
       <Card title="합포장 송장 인쇄" style={{ marginTop: 16 }}>
         <p>
-          단건 송장은 인쇄하지 않습니다. 서버가 합포장 송장에 순번을 마킹한 뒤, 프린터 인쇄 버튼으로 해당 구간을 출력합니다.
-          출력 후 태블릿에서 같은 시작번호와 끝번호를 입력하면 빈이 자동 배정됩니다.
+          단건 송장은 인쇄하지 않습니다. 서버가 합포장에 로케이션 동선 순으로 마킹하고, 송장은 마킹 번호 순서대로 출력됩니다.
+          차수나 업체 단위로 100장 이상도 한 번에 뽑습니다. 태블릿 작업자가 출력된 시작번호와 끝번호를 입력하면 빈이 자동 배정됩니다.
         </p>
         <p>
           현재 마킹:{' '}
@@ -211,15 +219,62 @@ export default function WarehouseDeskPage() {
             ? `${dashboard.markMin} ~ ${dashboard.markMax} (${dashboard.markedOpen ?? 0}장)`
             : '아직 없음'}
         </p>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+          <label>
+            출력 단위
+            <select
+              data-testid="print-kind"
+              value={printKind}
+              onChange={(e) => setPrintKind(e.target.value as 'all' | 'pdf' | 'vendor')}
+              style={{ marginLeft: 6 }}
+            >
+              <option value="all">전체 합포장</option>
+              <option value="pdf">송장 PDF 차수</option>
+              <option value="vendor">업체명</option>
+            </select>
+          </label>
+          {printKind === 'pdf' && (
+            <label>
+              PDF 차수
+              <select
+                data-testid="print-pdf-batch"
+                value={pdfFileId}
+                onChange={(e) => setPdfFileId(Number(e.target.value) || '')}
+                style={{ marginLeft: 6 }}
+              >
+                {(dashboard?.pdfBatches ?? []).map((batch) => (
+                  <option key={batch.fileId} value={batch.fileId}>
+                    {batch.seq}차 · {batch.filename} · 합포장 {batch.comboCount}장
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {printKind === 'vendor' && (
+            <label>
+              업체명
+              <select
+                data-testid="print-vendor"
+                value={vendorName}
+                onChange={(e) => setVendorName(e.target.value)}
+                style={{ marginLeft: 6 }}
+              >
+                {(dashboard?.vendors ?? []).map((vendor) => (
+                  <option key={vendor.name} value={vendor.name}>
+                    {vendor.name} · 합포장 {vendor.comboCount}장
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
         <button
           type="button"
           data-testid="mark-assign"
           disabled={Boolean(busy)}
           onClick={() =>
             void run('mark', async () => {
-              const result = await assignMarks();
-              if (result.markMin != null) setPrintStart(result.markMin);
-              if (result.markMax != null) setPrintEnd(result.markMax);
+              const result = await assignMarks(printScope());
               const skipped = result.skippedNoPdf.length ? ` PDF 없어 건너뜀 ${result.skippedNoPdf.length}건.` : '';
               setMessage({
                 type: 'success',
@@ -230,60 +285,28 @@ export default function WarehouseDeskPage() {
         >
           합포장 마킹
         </button>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12 }}>
-          <label>
-            시작번호
-            <input
-              data-testid="print-start"
-              type="number"
-              min={1}
-              value={printStart}
-              onChange={(e) => setPrintStart(Number(e.target.value) || 1)}
-              style={{ width: 80, marginLeft: 6 }}
-            />
-          </label>
-          <label>
-            끝번호
-            <input
-              data-testid="print-end"
-              type="number"
-              min={printStart}
-              value={printEnd}
-              onChange={(e) => setPrintEnd(Number(e.target.value) || printStart)}
-              style={{ width: 80, marginLeft: 6 }}
-            />
-          </label>
-          <button
-            type="button"
-            data-testid="mark-print"
-            disabled={Boolean(busy)}
-            onClick={() =>
-              void run('print', async () => {
-                let startNo = printStart;
-                let endNo = printEnd;
-                if ((dashboard?.unmarkedCombo ?? 0) > 0 || dashboard?.markMin == null) {
-                  const marked = await assignMarks();
-                  if (marked.markedOpen === 0) {
-                    throw new Error('인쇄할 합포장 송장이 없습니다. 단건은 인쇄하지 않습니다.');
-                  }
-                  startNo = marked.markMin ?? startNo;
-                  endNo = marked.markMax ?? endNo;
-                  setPrintStart(startNo);
-                  setPrintEnd(endNo);
-                }
-                const result = await printMarkedInvoices(startNo, endNo);
-                const blob = await fetchMarkPdfBlob(startNo, endNo);
-                printPdfBlob(blob);
-                setMessage({
-                  type: 'success',
-                  text: `단건을 제외한 합포장 송장 ${result.invoiceCount}장(${result.startNo}~${result.endNo}) 인쇄 창을 열었습니다. 출력 후 태블릿에 같은 시작·끝 번호를 입력하세요.`,
-                });
-              })
-            }
-          >
-            프린터 인쇄
-          </button>
-        </div>
+        <button
+          type="button"
+          data-testid="mark-print"
+          disabled={Boolean(busy)}
+          style={{ marginLeft: 8 }}
+          onClick={() =>
+            void run('print', async () => {
+              const scope = printScope();
+              if (printKind === 'pdf' && !scope.pdfFileId) throw new Error('출력할 PDF 차수를 선택하세요.');
+              if (printKind === 'vendor' && !scope.vendorName) throw new Error('출력할 업체명을 선택하세요.');
+              const result = await printMarkedInvoices(scope);
+              const blob = await fetchMarkPdfBlob(scope);
+              printPdfBlob(blob);
+              setMessage({
+                type: 'success',
+                text: `단건을 제외한 합포장 송장 ${result.invoiceCount}장을 마킹 번호 ${result.startNo}~${result.endNo} 순으로 인쇄 창을 열었습니다. 태블릿 작업자가 작업할 시작·끝 번호를 입력합니다.`,
+              });
+            })
+          }
+        >
+          프린터 인쇄
+        </button>
       </Card>
 
       <Card title="단건 송장 역발행" style={{ marginTop: 16 }}>
@@ -301,6 +324,7 @@ export default function WarehouseDeskPage() {
               <th>마킹</th>
               <th>송장</th>
               <th>구분</th>
+              <th>업체</th>
               <th>수령자</th>
               <th>연락처</th>
               <th>상태</th>
@@ -315,6 +339,7 @@ export default function WarehouseDeskPage() {
                 <td>{order.markNo ?? '-'}</td>
                 <td>{order.invoiceNo}</td>
                 <td>{order.isSingle ? '단건' : '합포장'}</td>
+                <td>{order.vendorName || '-'}</td>
                 <td>{order.recipientName || '-'}</td>
                 <td>{order.phone || '-'}</td>
                 <td>

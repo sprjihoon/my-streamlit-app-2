@@ -391,6 +391,10 @@ export function createMockAdapter(): PickingAdapter {
   return {
     kind: 'mock',
 
+    async workOptions() {
+      return { pdfBatches: [], vendors: [] };
+    },
+
     async preview(req) {
       return simulate(false, (): PreviewResult => {
         assertRange(req);

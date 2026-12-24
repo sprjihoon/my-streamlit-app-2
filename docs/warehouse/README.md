@@ -13,11 +13,11 @@
 ```
 PC 출고 준비
   주문 엑셀 저장 · 송장 PDF 저장 · 긴급 등록
-  서버가 합포장 송장에만 마킹 번호 부여
-  프린터 인쇄: 단건을 제외한 합포장 송장만 출력
+  서버가 단건을 빼고 합포장만 로케이션 동선 순으로 마킹
+  프린터 인쇄: PDF 차수 또는 업체명으로 합포장을 마킹 번호 순으로 한 번에 출력
 
 태블릿 피킹
-  출력된 합포장 송장의 시작번호·끝번호 입력
+  작업자가 PDF 차수 또는 업체명을 고르고, 출력된 시작번호·끝번호 입력
   서버가 그 구간을 카트 빈 1..N에 자동 배정
   상품 스캔 후 점등된 빈에 투입
   단건은 하단 수거함에 모은다
@@ -34,20 +34,22 @@ PC 출고 준비
 | 번호 | 의미 |
 |---|---|
 | 원본 송장번호 | 이지어드민 PDF·엑셀의 송장번호 |
-| 마킹 번호 | 서버가 합포장에만 붙이는 연속 번호. 송장에 찍힌다 |
+| 마킹 번호 | 서버가 합포장에만 붙이는 연속 번호. 로케이션 동선 순이며 송장에 찍힌다 |
 | 빈 번호 | 태블릿 카트 칸. `빈 = 마킹번호 - 시작번호 + 1` |
 
+PC 출력은 시작·끝 번호를 받지 않는다. 선택한 차수나 업체의 합포장을 마킹 번호 순으로 전부 뽑는다. 100장 이상도 가능하다.
+태블릿 작업자가 그중 작업할 구간을 입력한다. 1번 빈에는 1번, 31번, 44번 송장이 올 수 있다.
 한 카트에 넣을 수 있는 합포장 송장은 최대 60장이다. 시작 화면 기본값은 30장이다.
 
 ## 송장 출력
 
-- 합포장: PC **프린터 인쇄**. 서버가 마킹된 합포장 PDF를 만들고, 브라우저 인쇄 창을 연다.
+- 합포장: PC **프린터 인쇄**. 전체, 송장 PDF 업로드 차수, 업체명 중 하나로 고른 합포장을 마킹 번호 순으로 출력한다.
 - 단건: PC 역발행 프로그램. 상품을 스캔한 뒤에만 출력한다.
 - 새 송장번호를 만들지 않는다. 업로드한 PDF 페이지만 다시 출력한다.
 
 ## 단건 역발행 PC 프로그램
 
-이지오토가 설치된 Windows PC에서 실행한다. 틸리언 계정으로 로그인한다.
+이지오토가 설치된 Windows PC에서 실행한다. 틸리언 계정으로 로그인한다. 서버 주소는 운영 백엔드 `https://my-streamlit-app-2-production.up.railway.app`이다.
 
 1. 상품 바코드를 스캔한다.
 2. 서버가 `open` 단건, 또는 수거함에 담긴 `picked` 단건 중 아직 나가지 않은 1건을 잡는다.
@@ -114,7 +116,7 @@ desktop\reverse_issue\build.bat
 운영 DB에 쓰지 않는다. 테스트는 `tests/conftest.py`의 임시 DB만 사용한다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py -q
 ```
 
 ```bash

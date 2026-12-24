@@ -29,8 +29,31 @@ export interface StartRequest {
   singleToteCapacity: number;
   /** 상단 빈 1개의 수량 한도. null이면 제한 없음(기본) */
   binCapacity: number | null;
+  /** 송장 PDF 업로드 차수. 없으면 전체 */
+  pdfFileId?: number | null;
+  /** 업체명. 없으면 전체 */
+  vendorName?: string | null;
   /** 요청 ID(멱등 키) */
   requestId: string;
+}
+
+export interface WorkScopeOption {
+  pdfBatches: {
+    fileId: number;
+    seq: number;
+    filename: string;
+    comboCount: number;
+    markedCount: number;
+    markMin: number | null;
+    markMax: number | null;
+  }[];
+  vendors: {
+    name: string;
+    comboCount: number;
+    markedCount: number;
+    markMin: number | null;
+    markMax: number | null;
+  }[];
 }
 
 export interface PreviewResult {

@@ -31,7 +31,11 @@ from backend.app.services.picking.marking import (
     MAX_CART_BINS,
     assign_combo_marks,
     invoices_for_mark_range,
+    invoices_for_print_scope,
     mark_summary,
+    latest_pdf_file_ids,
+    print_scope_options,
+    scoped_invoice_nos,
 )
 from backend.app.services.picking.print_job import build_mark_print_pdf, missing_pdf_invoices
 from backend.app.services.picking.reverse_issue import (
@@ -60,11 +64,15 @@ class StartPreviewRequest(BaseModel):
     singleToteCount: int
     singleToteCapacity: int
     binCapacity: Optional[int] = None
+    pdfFileId: Optional[int] = None
+    vendorName: Optional[str] = None
 
 
 class MarkPrintRequest(BaseModel):
-    startNo: int = Field(ge=1)
-    endNo: int = Field(ge=1)
+    startNo: Optional[int] = Field(default=None, ge=1)
+    endNo: Optional[int] = Field(default=None, ge=1)
+    pdfFileId: Optional[int] = None
+    vendorName: Optional[str] = None
 
 
 class ReverseScanRequest(BaseModel):
@@ -211,6 +219,7 @@ def ensure_picking_tables() -> None:
         _add_column(con, "wh_urgent", "phone", "TEXT")
         _add_column(con, "wh_urgent", "barcode", "TEXT")
         _add_column(con, "wh_order", "mark_no", "INTEGER")
+        _add_column(con, "wh_order", "vendor_name", "TEXT")
         _add_column(con, "wh_order", "reverse_status", "TEXT")
         _add_column(con, "wh_order", "reverse_claimed_by", "TEXT")
         _add_column(con, "wh_order", "reverse_claimed_at", "TEXT")
@@ -259,7 +268,7 @@ def _fail(status: int, code: str, message: str, latest: dict | None = None) -> N
     raise HTTPException(status_code=status, detail=detail)
 
 
-def _load_lines(con: sqlite3.Connection) -> list[OrderLine]:
+def _load_lines(con: sqlite3.Connection, invoice_nos: set[str] | None = None) -> list[OrderLine]:
     urgent = {row[0] for row in con.execute("SELECT invoice_no FROM wh_urgent")}
     rows = con.execute(
         """
@@ -282,6 +291,7 @@ def _load_lines(con: sqlite3.Connection) -> list[OrderLine]:
             mark_no=int(row[8]) if row[8] is not None else None,
         )
         for row in rows
+        if invoice_nos is None or row[0] in invoice_nos
     ]
 
 
@@ -511,7 +521,8 @@ def _apply_tote(state: dict, ref: dict, delta: int) -> None:
 def _plan_from_request(con: sqlite3.Connection, req: StartPreviewRequest) -> dict:
     if req.mode not in {"multi_only", "multi_single", "single_only"}:
         _fail(400, "validation", "피킹 모드가 올바르지 않습니다.")
-    lines = _load_lines(con)
+    scope = scoped_invoice_nos(con, pdf_file_id=req.pdfFileId, vendor_name=req.vendorName)
+    lines = _load_lines(con, scope)
     if req.mode == "single_only":
         planned = plan_batch(
             lines,
@@ -526,7 +537,13 @@ def _plan_from_request(con: sqlite3.Connection, req: StartPreviewRequest) -> dic
         if req.markEnd - req.markStart + 1 > MAX_CART_BINS:
             _fail(400, "validation", f"한 번에 사용할 수 있는 빈은 최대 {MAX_CART_BINS}개입니다.")
         try:
-            invoices_for_mark_range(con, req.markStart, req.markEnd)
+            invoices_for_mark_range(
+                con,
+                req.markStart,
+                req.markEnd,
+                pdf_file_id=req.pdfFileId,
+                vendor_name=req.vendorName,
+            )
             planned = plan_batch_by_marks(
                 lines,
                 mode=req.mode,
@@ -889,6 +906,7 @@ def picking_dashboard(token: Optional[str] = None, authorization: Optional[str] 
     with get_connection() as con:
         data = dashboard(con)
         data.update(mark_summary(con))
+        data.update(print_scope_options(con))
         return data
 
 
@@ -907,13 +925,15 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                    ) THEN 1 ELSE 0 END AS has_pdf,
                    o.mark_no,
                    COUNT(DISTINCT l.sku) AS skus,
-                   o.reverse_status
+                   o.reverse_status,
+                   o.vendor_name
             FROM wh_order o
             LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
             GROUP BY o.invoice_no
             ORDER BY CASE WHEN o.mark_no IS NULL THEN 1 ELSE 0 END, o.mark_no, o.urgent DESC, o.ordered_at, o.invoice_no
             """
         ).fetchall()
+        latest_pdf = latest_pdf_file_ids(con)
     return {
         "orders": [
             {
@@ -930,6 +950,8 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                 "markNo": int(row[10]) if row[10] is not None else None,
                 "isSingle": int(row[11] or 0) == 1 and int(row[8] or 0) == 1,
                 "reverseStatus": row[12] or "",
+                "vendorName": row[13] or "",
+                "pdfFileId": latest_pdf.get(row[0]),
             }
             for row in rows
         ]
@@ -1091,12 +1113,48 @@ def get_marks(token: Optional[str] = None, authorization: Optional[str] = Header
         return mark_summary(con)
 
 
+def _print_job_id(start_no: int | None, end_no: int | None, pdf_file_id: int | None, vendor_name: str | None) -> str:
+    if start_no and end_no:
+        return f"marks-{start_no}-{end_no}"
+    vendor = (vendor_name or "").strip()
+    if pdf_file_id:
+        return f"marks-pdf-{pdf_file_id}"
+    if vendor:
+        return f"marks-vendor-{vendor}"
+    return "marks-all"
+
+
+def _collect_print_invoices(
+    con: sqlite3.Connection,
+    *,
+    start_no: int | None,
+    end_no: int | None,
+    pdf_file_id: int | None,
+    vendor_name: str | None,
+    assign_missing: bool,
+) -> list[dict]:
+    if start_no and end_no:
+        invoices = invoices_for_mark_range(con, start_no, end_no, max_count=None)
+    else:
+        if assign_missing:
+            scope = scoped_invoice_nos(con, pdf_file_id=pdf_file_id, vendor_name=vendor_name)
+            assign_combo_marks(con, _load_lines(con), scope)
+        invoices = invoices_for_print_scope(con, pdf_file_id=pdf_file_id, vendor_name=vendor_name)
+    return sorted(invoices, key=lambda item: int(item["markNo"]))
+
+
 @router.post("/marks/assign")
-def assign_marks(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+def assign_marks(
+    req: Optional[MarkPrintRequest] = None,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
     require_user(token, authorization)
     ensure_picking_tables()
+    body = req or MarkPrintRequest()
     with get_connection() as con:
-        result = assign_combo_marks(con, _load_lines(con))
+        scope = scoped_invoice_nos(con, pdf_file_id=body.pdfFileId, vendor_name=body.vendorName)
+        result = assign_combo_marks(con, _load_lines(con), scope)
         con.commit()
         return result
 
@@ -1111,8 +1169,18 @@ def print_marked_invoices(
     ensure_picking_tables()
     with get_connection() as con:
         try:
-            invoices = invoices_for_mark_range(con, req.startNo, req.endNo, max_count=None)
-            path = build_mark_print_pdf(con, req.startNo, req.endNo, invoices)
+            invoices = _collect_print_invoices(
+                con,
+                start_no=req.startNo,
+                end_no=req.endNo,
+                pdf_file_id=req.pdfFileId,
+                vendor_name=req.vendorName,
+                assign_missing=True,
+            )
+            start_no = int(invoices[0]["markNo"])
+            end_no = int(invoices[-1]["markNo"])
+            job_id = _print_job_id(req.startNo, req.endNo, req.pdfFileId, req.vendorName)
+            path = build_mark_print_pdf(con, invoices, filename=f"{job_id}.pdf")
         except ValueError as exc:
             con.rollback()
             _fail(400, "validation", str(exc))
@@ -1121,33 +1189,44 @@ def print_marked_invoices(
             INSERT OR REPLACE INTO wh_print_job (batch_id, pdf_path, status, invoice_count, created_at)
             VALUES (?, ?, 'pending', ?, ?)
             """,
-            (f"marks-{req.startNo}-{req.endNo}", path, len(invoices), _now()),
+            (job_id, path, len(invoices), _now()),
         )
         con.commit()
     return {
-        "startNo": req.startNo,
-        "endNo": req.endNo,
+        "startNo": start_no,
+        "endNo": end_no,
         "invoiceCount": len(invoices),
         "invoices": invoices,
+        "pdfFileId": req.pdfFileId,
+        "vendorName": req.vendorName,
     }
 
 
 @router.get("/marks/pdf")
 def download_mark_pdf(
-    startNo: int,
-    endNo: int,
+    startNo: Optional[int] = None,
+    endNo: Optional[int] = None,
+    pdfFileId: Optional[int] = None,
+    vendorName: Optional[str] = None,
     token: Optional[str] = None,
     authorization: Optional[str] = Header(default=None),
 ):
     require_user(token, authorization)
     ensure_picking_tables()
-    job_id = f"marks-{startNo}-{endNo}"
+    job_id = _print_job_id(startNo, endNo, pdfFileId, vendorName)
     with get_connection() as con:
         row = con.execute("SELECT pdf_path FROM wh_print_job WHERE batch_id = ?", (job_id,)).fetchone()
         if not row or not row[0]:
             try:
-                invoices = invoices_for_mark_range(con, startNo, endNo, max_count=None)
-                path = build_mark_print_pdf(con, startNo, endNo, invoices)
+                invoices = _collect_print_invoices(
+                    con,
+                    start_no=startNo,
+                    end_no=endNo,
+                    pdf_file_id=pdfFileId,
+                    vendor_name=vendorName,
+                    assign_missing=False,
+                )
+                path = build_mark_print_pdf(con, invoices, filename=f"{job_id}.pdf")
             except ValueError as exc:
                 _fail(400, "validation", str(exc))
             con.execute(
@@ -1159,7 +1238,7 @@ def download_mark_pdf(
             )
             con.commit()
             row = (path,)
-    return FileResponse(row[0], media_type="application/pdf", filename=f"marks-{startNo}-{endNo}.pdf")
+    return FileResponse(row[0], media_type="application/pdf", filename=f"{job_id}.pdf")
 
 
 @router.get("/reverse/queue")

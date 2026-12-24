@@ -232,6 +232,8 @@ components:
         singleToteCount: { type: integer }
         singleToteCapacity: { type: integer }
         binCapacity: { type: integer, nullable: true }
+        pdfFileId: { type: integer, nullable: true }
+        vendorName: { type: string, nullable: true }
     StartRequest:
       allOf:
         - $ref: '#/components/schemas/StartPreviewRequest'

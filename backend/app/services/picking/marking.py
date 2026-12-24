@@ -30,7 +30,126 @@ def combo_invoices(lines: list[OrderLine]):
     return [inv for inv in invoices if not is_single_invoice(inv.lines)]
 
 
-def assign_combo_marks(con: sqlite3.Connection, lines: list[OrderLine]) -> dict:
+def latest_pdf_file_ids(con: sqlite3.Connection) -> dict[str, int]:
+    rows = con.execute(
+        """
+        SELECT p.invoice_no, p.file_id
+        FROM wh_pdf_page p
+        JOIN (
+            SELECT invoice_no, MAX(id) AS max_id
+            FROM wh_pdf_page
+            WHERE invoice_no IS NOT NULL AND invoice_no != ''
+            GROUP BY invoice_no
+        ) latest ON latest.max_id = p.id
+        """
+    ).fetchall()
+    return {row[0]: int(row[1]) for row in rows}
+
+
+def scoped_invoice_nos(
+    con: sqlite3.Connection,
+    *,
+    pdf_file_id: int | None = None,
+    vendor_name: str | None = None,
+) -> set[str] | None:
+    """PDF 차수나 업체명으로 인쇄 대상을 고른다. 둘 다 없으면 전체."""
+    vendor = (vendor_name or "").strip()
+    if pdf_file_id is None and not vendor:
+        return None
+    invoices = {row[0] for row in con.execute("SELECT invoice_no FROM wh_order")}
+    if pdf_file_id is not None:
+        latest = latest_pdf_file_ids(con)
+        invoices = {invoice for invoice, file_id in latest.items() if file_id == int(pdf_file_id)}
+    if vendor:
+        named = {
+            row[0]
+            for row in con.execute(
+                "SELECT invoice_no FROM wh_order WHERE TRIM(COALESCE(vendor_name, '')) = ?",
+                (vendor,),
+            )
+        }
+        invoices &= named
+    return invoices
+
+
+def print_scope_options(con: sqlite3.Connection) -> dict:
+    latest = latest_pdf_file_ids(con)
+    combo_open = set()
+    rows = con.execute(
+        """
+        SELECT o.invoice_no, COUNT(DISTINCT l.sku) AS skus, COALESCE(SUM(l.qty), 0) AS qty,
+               TRIM(COALESCE(o.vendor_name, '')) AS vendor_name
+        FROM wh_order o
+        LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
+        WHERE o.status = 'open'
+        GROUP BY o.invoice_no
+        """
+    ).fetchall()
+    vendor_counts: dict[str, int] = {}
+    pdf_counts: dict[int, int] = {}
+    for invoice_no, skus, qty, vendor_name in rows:
+        if int(skus or 0) == 1 and int(qty or 0) == 1:
+            continue
+        combo_open.add(invoice_no)
+        if vendor_name:
+            vendor_counts[vendor_name] = vendor_counts.get(vendor_name, 0) + 1
+        file_id = latest.get(invoice_no)
+        if file_id is not None:
+            pdf_counts[file_id] = pdf_counts.get(file_id, 0) + 1
+    marked_rows = con.execute(
+        """
+        SELECT invoice_no, mark_no, TRIM(COALESCE(vendor_name, ''))
+        FROM wh_order
+        WHERE status = 'open' AND mark_no IS NOT NULL
+        """
+    ).fetchall()
+    pdf_marks: dict[int, list[int]] = {}
+    vendor_marks: dict[str, list[int]] = {}
+    for invoice_no, mark_no, vendor_name in marked_rows:
+        if invoice_no not in combo_open:
+            continue
+        file_id = latest.get(invoice_no)
+        if file_id is not None:
+            pdf_marks.setdefault(file_id, []).append(int(mark_no))
+        if vendor_name:
+            vendor_marks.setdefault(vendor_name, []).append(int(mark_no))
+
+    def _mark_span(values: list[int]) -> dict:
+        if not values:
+            return {"markedCount": 0, "markMin": None, "markMax": None}
+        return {"markedCount": len(values), "markMin": min(values), "markMax": max(values)}
+
+    pdf_batches = []
+    for index, row in enumerate(
+        con.execute(
+            "SELECT id, filename, page_count, created_at FROM wh_pdf_file ORDER BY id"
+        ).fetchall(),
+        start=1,
+    ):
+        file_id = int(row[0])
+        pdf_batches.append(
+            {
+                "fileId": file_id,
+                "seq": index,
+                "filename": row[1],
+                "pageCount": int(row[2] or 0),
+                "createdAt": row[3],
+                "comboCount": pdf_counts.get(file_id, 0),
+                **_mark_span(pdf_marks.get(file_id, [])),
+            }
+        )
+    vendors = [
+        {"name": name, "comboCount": count, **_mark_span(vendor_marks.get(name, []))}
+        for name, count in sorted(vendor_counts.items(), key=lambda item: item[0])
+    ]
+    return {"pdfBatches": pdf_batches, "vendors": vendors, "comboOpen": len(combo_open)}
+
+
+def assign_combo_marks(
+    con: sqlite3.Connection,
+    lines: list[OrderLine],
+    invoice_nos: set[str] | None = None,
+) -> dict:
     """미마킹 합포장에 이어서 번호를 붙인다. PDF가 없는 합포장은 건너뛴다."""
     existing = {
         row[0]: int(row[1])
@@ -39,6 +158,8 @@ def assign_combo_marks(con: sqlite3.Connection, lines: list[OrderLine]) -> dict:
     }
     next_mark = (max(existing.values()) if existing else 0) + 1
     combos = combo_invoices(lines)
+    if invoice_nos is not None:
+        combos = [inv for inv in combos if inv.invoice_no in invoice_nos]
     unmarked = [inv for inv in combos if inv.invoice_no not in existing]
     skipped_pdf = []
     ready = []
@@ -101,6 +222,8 @@ def invoices_for_mark_range(
     end: int,
     *,
     max_count: int | None = MAX_CART_BINS,
+    pdf_file_id: int | None = None,
+    vendor_name: str | None = None,
 ) -> list[dict]:
     if start < 1 or end < start:
         raise ValueError("시작번호와 끝번호를 확인하세요.")
@@ -145,4 +268,57 @@ def invoices_for_mark_range(
             singles.append(item["invoiceNo"])
     if singles:
         raise ValueError(f"단건 송장은 출력하지 않습니다: {', '.join(singles[:5])}")
+    scope = scoped_invoice_nos(con, pdf_file_id=pdf_file_id, vendor_name=vendor_name)
+    if scope is not None:
+        outside = [item["markNo"] for item in invoices if item["invoiceNo"] not in scope]
+        if outside:
+            shown = ", ".join(str(no) for no in outside[:8])
+            raise ValueError(f"선택한 차수·업체에 없는 마킹 번호가 있습니다: {shown}")
+    return invoices
+
+
+def invoices_for_print_scope(
+    con: sqlite3.Connection,
+    *,
+    pdf_file_id: int | None = None,
+    vendor_name: str | None = None,
+) -> list[dict]:
+    """선택한 PDF 차수·업체·전체의 마킹된 합포장을 번호 순으로 모은다. 장수 제한은 없다."""
+    scope = scoped_invoice_nos(con, pdf_file_id=pdf_file_id, vendor_name=vendor_name)
+    rows = con.execute(
+        """
+        SELECT invoice_no, mark_no, status, urgent
+        FROM wh_order
+        WHERE status = 'open' AND mark_no IS NOT NULL
+        ORDER BY mark_no
+        """
+    ).fetchall()
+    invoices = []
+    for row in rows:
+        invoice_no = row[0]
+        if scope is not None and invoice_no not in scope:
+            continue
+        stats = con.execute(
+            """
+            SELECT COUNT(DISTINCT sku), COALESCE(SUM(qty), 0)
+            FROM wh_order_line
+            WHERE invoice_no = ?
+            """,
+            (invoice_no,),
+        ).fetchone()
+        if stats and int(stats[0] or 0) == 1 and int(stats[1] or 0) == 1:
+            continue
+        invoices.append(
+            {
+                "invoiceNo": invoice_no,
+                "markNo": int(row[1]),
+                "urgent": bool(row[3]),
+                "bin": int(row[1]),
+            }
+        )
+    if not invoices:
+        raise ValueError("인쇄할 합포장 송장이 없습니다. 단건은 인쇄하지 않습니다.")
+    missing_pdf = missing_pdf_invoices(con, [item["invoiceNo"] for item in invoices])
+    if missing_pdf:
+        raise ValueError(f"합포장 송장 PDF가 없습니다: {', '.join(missing_pdf[:5])}")
     return invoices

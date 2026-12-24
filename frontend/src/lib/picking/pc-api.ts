@@ -41,6 +41,9 @@ export type WarehouseDashboard = {
   markMin?: number | null;
   markMax?: number | null;
   unmarkedCombo?: number;
+  pdfBatches?: { fileId: number; seq: number; filename: string; pageCount: number; createdAt: string; comboCount: number }[];
+  vendors?: { name: string; comboCount: number }[];
+  comboOpen?: number;
 };
 
 export type WarehouseOrder = {
@@ -56,6 +59,13 @@ export type WarehouseOrder = {
   hasPdf: boolean;
   markNo: number | null;
   isSingle: boolean;
+  vendorName?: string;
+  pdfFileId?: number | null;
+};
+
+export type PrintScope = {
+  pdfFileId?: number | null;
+  vendorName?: string | null;
 };
 
 export type UrgentCandidate = {
@@ -132,7 +142,7 @@ export function printPdfUrl(batchId: string) {
   return url.toString();
 }
 
-export function assignMarks() {
+export function assignMarks(scope: PrintScope = {}) {
   return request<{
     assignedCount: number;
     markedOpen: number;
@@ -140,28 +150,31 @@ export function assignMarks() {
     markMax: number | null;
     unmarkedCombo: number;
     skippedNoPdf: string[];
-  }>('/picking/marks/assign', { method: 'POST' });
+  }>('/picking/marks/assign', { method: 'POST', body: JSON.stringify(scope) });
 }
 
-export function printMarkedInvoices(startNo: number, endNo: number) {
-  return request<{ startNo: number; endNo: number; invoiceCount: number }>('/picking/marks/print', {
-    method: 'POST',
-    body: JSON.stringify({ startNo, endNo }),
-  });
+export function printMarkedInvoices(scope: PrintScope = {}) {
+  return request<{ startNo: number; endNo: number; invoiceCount: number; invoices: { invoiceNo: string; markNo: number }[] }>(
+    '/picking/marks/print',
+    {
+      method: 'POST',
+      body: JSON.stringify(scope),
+    },
+  );
 }
 
-export function markPdfUrl(startNo: number, endNo: number) {
+export function markPdfUrl(scope: PrintScope = {}) {
   const auth = token();
   const url = new URL(`${API_BASE}/picking/marks/pdf`);
-  url.searchParams.set('startNo', String(startNo));
-  url.searchParams.set('endNo', String(endNo));
+  if (scope.pdfFileId) url.searchParams.set('pdfFileId', String(scope.pdfFileId));
+  if (scope.vendorName) url.searchParams.set('vendorName', scope.vendorName);
   if (auth) url.searchParams.set('token', auth);
   return url.toString();
 }
 
-export async function fetchMarkPdfBlob(startNo: number, endNo: number) {
+export async function fetchMarkPdfBlob(scope: PrintScope = {}) {
   const auth = token();
-  const url = new URL(markPdfUrl(startNo, endNo));
+  const url = new URL(markPdfUrl(scope));
   const headers = new Headers();
   if (auth) headers.set('Authorization', `Bearer ${auth}`);
   const response = await fetch(url.toString(), { headers });

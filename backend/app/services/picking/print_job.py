@@ -60,6 +60,18 @@ def build_batch_print_pdf(con: sqlite3.Connection, batch_id: str, invoices: list
     return _build_stamped_pdf(con, invoices, f"{batch_id}.pdf")
 
 
-def build_mark_print_pdf(con: sqlite3.Connection, start: int, end: int, invoices: list[dict]) -> str:
+def build_mark_print_pdf(
+    con: sqlite3.Connection,
+    invoices: list[dict],
+    filename: str | None = None,
+    start: int | None = None,
+    end: int | None = None,
+) -> str:
     ordered = sorted(invoices, key=lambda item: int(item["markNo"]))
-    return _build_stamped_pdf(con, ordered, f"marks-{start}-{end}.pdf")
+    if not filename:
+        if start is None:
+            start = int(ordered[0]["markNo"]) if ordered else 0
+        if end is None:
+            end = int(ordered[-1]["markNo"]) if ordered else 0
+        filename = f"marks-{start}-{end}.pdf"
+    return _build_stamped_pdf(con, ordered, filename)

@@ -709,6 +709,16 @@
   color: #4ade80;
   background: #052e16;
 }
+.wp-select {
+  width: 100%;
+  height: 46px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 16px;
+  border: 2px solid #334155;
+  padding: 0 12px;
+}
 .wp-stepper {
   display: flex;
   align-items: center;

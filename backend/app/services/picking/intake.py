@@ -23,6 +23,7 @@ ORDER_NO_ALIASES = ("주문번호", "order_no", "주문번호1")
 ORDERED_AT_ALIASES = ("주문일", "주문일시", "주문일자", "결제일", "ordered_at")
 RECIPIENT_ALIASES = ("수령자", "수령인", "받는분", "받는사람", "이름", "고객명", "recipient")
 PHONE_ALIASES = ("연락처", "전화번호", "휴대폰", "핸드폰", "수령자전화", "phone", "mobile")
+VENDOR_ALIASES = ("업체명", "업체", "판매처", "쇼핑몰", "거래처", "화주사", "화주", "vendor", "mall")
 
 TRACKING_RE = re.compile(r"\d{5}-\d{4}-\d{4}|\d{11,14}")
 
@@ -100,6 +101,7 @@ def parse_order_rows(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
         "ordered_at": _find_column(columns, ORDERED_AT_ALIASES),
         "recipient": _find_column(columns, RECIPIENT_ALIASES),
         "phone": _find_column(columns, PHONE_ALIASES),
+        "vendor": _find_column(columns, VENDOR_ALIASES),
     }
     errors: list[str] = []
     if not mapping["invoice"]:
@@ -144,6 +146,7 @@ def parse_order_rows(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
                 "ordered_at": _cell(row, mapping["ordered_at"]) or _now(),
                 "recipient_name": _cell(row, mapping["recipient"]),
                 "phone": digits(_cell(row, mapping["phone"])),
+                "vendor_name": _cell(row, mapping["vendor"]),
             }
         )
     if not rows and not errors:
@@ -172,15 +175,23 @@ def save_excel_orders(con: sqlite3.Connection, rows: list[dict], filename: str, 
             continue
         con.execute(
             """
-            INSERT INTO wh_order (invoice_no, ordered_at, status, urgent, recipient_name, phone, order_no)
-            VALUES (?, ?, 'open', 0, ?, ?, ?)
+            INSERT INTO wh_order (invoice_no, ordered_at, status, urgent, recipient_name, phone, order_no, vendor_name)
+            VALUES (?, ?, 'open', 0, ?, ?, ?, ?)
             ON CONFLICT(invoice_no) DO UPDATE SET
                 ordered_at = excluded.ordered_at,
                 recipient_name = excluded.recipient_name,
                 phone = excluded.phone,
-                order_no = excluded.order_no
+                order_no = excluded.order_no,
+                vendor_name = excluded.vendor_name
             """,
-            (row["invoice_no"], row["ordered_at"], row["recipient_name"], row["phone"], row["order_no"]),
+            (
+                row["invoice_no"],
+                row["ordered_at"],
+                row["recipient_name"],
+                row["phone"],
+                row["order_no"],
+                row.get("vendor_name") or "",
+            ),
         )
         saved_invoices.add(row["invoice_no"])
     for invoice in saved_invoices:

@@ -13,6 +13,7 @@ import {
   type StartRequest,
   type StopSingleRequest,
   type UndoRequest,
+  type WorkScopeOption,
 } from './types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -89,6 +90,20 @@ export function createApiAdapter(): PickingAdapter {
 
     preview(req) {
       return request<PreviewResult>(PICKING_API.preview.method, PICKING_API.preview.path, req as unknown as Json) as Promise<PreviewResult>;
+    },
+
+    async workOptions() {
+      const data = (await request<{
+        pdfBatches?: WorkScopeOption['pdfBatches'];
+        vendors?: WorkScopeOption['vendors'];
+      }>('GET', '/picking/dashboard')) as {
+        pdfBatches?: WorkScopeOption['pdfBatches'];
+        vendors?: WorkScopeOption['vendors'];
+      };
+      return {
+        pdfBatches: data.pdfBatches || [],
+        vendors: data.vendors || [],
+      };
     },
 
     start(req: StartRequest) {

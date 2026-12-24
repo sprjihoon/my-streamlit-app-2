@@ -9,6 +9,7 @@ import type {
   StartRequest,
   StopSingleRequest,
   UndoRequest,
+  WorkScopeOption,
 } from './types';
 
 /**
@@ -21,6 +22,8 @@ export interface PickingAdapter {
 
   /** 시작 화면의 미리보기 (예상 송장·단건 수량 등) */
   preview(req: Omit<StartRequest, 'requestId'>): Promise<PreviewResult>;
+  /** PDF 차수·업체명 선택 목록 */
+  workOptions(): Promise<WorkScopeOption>;
   /** 배치 확정(원자적 예약) 후 스냅샷 */
   start(req: StartRequest): Promise<PickingSnapshot>;
   /** 새로고침/재접속 시 서버 상태 복원. 없으면 null */

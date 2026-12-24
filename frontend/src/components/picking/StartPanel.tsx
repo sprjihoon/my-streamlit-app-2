@@ -3,7 +3,13 @@
 import { useEffect, useState } from 'react';
 import type { PickingAdapter } from '@/lib/picking/adapter';
 import { MOCK_CART_DEFAULT_BINS, MOCK_CART_MAX_BINS, MOCK_CART_OPTIONS } from '@/lib/picking/mock-data';
-import { PICK_MODE_LABEL, type PickMode, type PreviewResult, type StartRequest } from '@/lib/picking/types';
+import {
+  PICK_MODE_LABEL,
+  type PickMode,
+  type PreviewResult,
+  type StartRequest,
+  type WorkScopeOption,
+} from '@/lib/picking/types';
 
 const PREFS_KEY = 'wp_start_prefs';
 
@@ -15,6 +21,9 @@ interface Prefs {
   singleToteCount: number;
   singleToteCapacity: number;
   binCapacity: number | null;
+  workKind: 'all' | 'pdf' | 'vendor';
+  pdfFileId: number | null;
+  vendorName: string;
 }
 
 const DEFAULTS: Prefs = {
@@ -25,6 +34,9 @@ const DEFAULTS: Prefs = {
   singleToteCount: 2,
   singleToteCapacity: 50,
   binCapacity: null,
+  workKind: 'all',
+  pdfFileId: null,
+  vendorName: '',
 };
 
 function loadPrefs(): Prefs {
@@ -93,11 +105,27 @@ export function StartPanel({
   const [ready, setReady] = useState(false);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [previewError, setPreviewError] = useState('');
+  const [options, setOptions] = useState<WorkScopeOption>({ pdfBatches: [], vendors: [] });
 
   useEffect(() => {
     setPrefs(loadPrefs());
     setReady(true);
   }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    adapter
+      .workOptions()
+      .then((next) => {
+        setOptions(next);
+        setPrefs((prev) => {
+          const pdfFileId = prev.pdfFileId ?? next.pdfBatches[next.pdfBatches.length - 1]?.fileId ?? null;
+          const vendorName = prev.vendorName || next.vendors[0]?.name || '';
+          return { ...prev, pdfFileId, vendorName };
+        });
+      })
+      .catch(() => setOptions({ pdfBatches: [], vendors: [] }));
+  }, [adapter, ready]);
 
   const set = (patch: Partial<Prefs>) => setPrefs((prev) => ({ ...prev, ...patch }));
   const hasTop = prefs.mode !== 'single_only';
@@ -114,6 +142,8 @@ export function StartPanel({
     singleToteCount: toteCount,
     singleToteCapacity: prefs.singleToteCapacity,
     binCapacity: prefs.binCapacity,
+    pdfFileId: prefs.workKind === 'pdf' ? prefs.pdfFileId : null,
+    vendorName: prefs.workKind === 'vendor' ? prefs.vendorName : null,
   };
   const requestKey = JSON.stringify(request);
 
@@ -154,6 +184,13 @@ export function StartPanel({
     set({ markEnd: Math.min(markEnd, maxEnd) });
   };
 
+  const applyScopeRange = (markMin: number | null, markMax: number | null) => {
+    if (markMin == null || markMax == null) return;
+    const markStart = markMin;
+    const markEnd = Math.min(markMax, markStart + MOCK_CART_MAX_BINS - 1);
+    set({ markStart, markEnd });
+  };
+
   return (
     <div className="wp-panel" data-testid="start-panel">
       <div className="wp-panel-col">
@@ -167,6 +204,88 @@ export function StartPanel({
             ))}
           </div>
         </div>
+
+        <div className="wp-field">
+          <label>작업 단위</label>
+          <div className="wp-seg">
+            {(
+              [
+                ['all', '전체'],
+                ['pdf', 'PDF 차수'],
+                ['vendor', '업체명'],
+              ] as const
+            ).map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                className={prefs.workKind === kind ? 'is-on' : ''}
+                data-testid={`work-${kind}`}
+                onClick={() => {
+                  if (kind === 'pdf') {
+                    const batch = options.pdfBatches.find((item) => item.fileId === prefs.pdfFileId) ?? options.pdfBatches[options.pdfBatches.length - 1];
+                    set({ workKind: kind, pdfFileId: batch?.fileId ?? null });
+                    applyScopeRange(batch?.markMin ?? null, batch?.markMax ?? null);
+                    return;
+                  }
+                  if (kind === 'vendor') {
+                    const vendor = options.vendors.find((item) => item.name === prefs.vendorName) ?? options.vendors[0];
+                    set({ workKind: kind, vendorName: vendor?.name ?? '' });
+                    applyScopeRange(vendor?.markMin ?? null, vendor?.markMax ?? null);
+                    return;
+                  }
+                  set({ workKind: kind });
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {prefs.workKind === 'pdf' && (
+          <div className="wp-field">
+            <label>송장 PDF 차수</label>
+            <select
+              className="wp-select"
+              data-testid="work-pdf-batch"
+              value={prefs.pdfFileId ?? ''}
+              onChange={(event) => {
+                const fileId = Number(event.target.value) || null;
+                const batch = options.pdfBatches.find((item) => item.fileId === fileId);
+                set({ pdfFileId: fileId });
+                applyScopeRange(batch?.markMin ?? null, batch?.markMax ?? null);
+              }}
+            >
+              {options.pdfBatches.map((batch) => (
+                <option key={batch.fileId} value={batch.fileId}>
+                  {batch.seq}차 · {batch.filename} · 마킹 {batch.markedCount}장
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {prefs.workKind === 'vendor' && (
+          <div className="wp-field">
+            <label>업체명</label>
+            <select
+              className="wp-select"
+              data-testid="work-vendor"
+              value={prefs.vendorName}
+              onChange={(event) => {
+                const vendor = options.vendors.find((item) => item.name === event.target.value);
+                set({ vendorName: event.target.value });
+                applyScopeRange(vendor?.markMin ?? null, vendor?.markMax ?? null);
+              }}
+            >
+              {options.vendors.map((vendor) => (
+                <option key={vendor.name} value={vendor.name}>
+                  {vendor.name} · 마킹 {vendor.markedCount}장
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="wp-field">
           <label>피킹 모드</label>
@@ -264,14 +383,21 @@ export function StartPanel({
         <div className="wp-note" style={{ marginTop: 6 }}>
           {adapter.kind === 'mock'
             ? '서버가 미리 마킹한 송장 번호를 입력하면 빈이 자동 배정됩니다. 이 화면은 Mock 데이터로 동작합니다.'
-            : 'PC에서 서버가 마킹하고 출력한 송장의 시작번호와 끝번호를 입력하면, 그 구간이 카트 빈에 자동 배정됩니다.'}
+            : 'PDF 차수나 업체명을 고른 뒤, 출력된 송장의 시작번호와 끝번호를 입력하면 그 구간이 카트 빈에 자동 배정됩니다.'}
         </div>
         <div style={{ flex: 1 }} />
         <button
           type="button"
           className="wp-btn is-primary"
           data-testid="start-button"
-          disabled={busy || !rangeOk || !preview || (preview.invoices === 0 && preview.singles === 0)}
+          disabled={
+            busy ||
+            !rangeOk ||
+            !preview ||
+            (preview.invoices === 0 && preview.singles === 0) ||
+            (prefs.workKind === 'pdf' && !prefs.pdfFileId) ||
+            (prefs.workKind === 'vendor' && !prefs.vendorName)
+          }
           onClick={() => {
             window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
             onStart(request);

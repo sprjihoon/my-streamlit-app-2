@@ -17,8 +17,16 @@ def settings_path() -> Path:
     return app_dir() / "settings.json"
 
 
+PRODUCTION_SERVER = "https://my-streamlit-app-2-production.up.railway.app"
+LOCAL_SERVERS = {
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "https://127.0.0.1:8000",
+    "https://localhost:8000",
+}
+
 DEFAULTS = {
-    "server_url": "http://127.0.0.1:8000",
+    "server_url": PRODUCTION_SERVER,
     "label_printer": "",
     "ezauto_enabled": True,
     "ezauto_window_title": "이지오토",
@@ -32,6 +40,13 @@ DEFAULTS = {
 }
 
 
+def _live_server_url(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned or cleaned in LOCAL_SERVERS:
+        return PRODUCTION_SERVER
+    return cleaned
+
+
 def load_settings() -> dict:
     data = dict(DEFAULTS)
     path = settings_path()
@@ -40,6 +55,7 @@ def load_settings() -> dict:
             data.update(json.loads(path.read_text(encoding="utf-8")))
         except Exception:
             pass
+    data["server_url"] = _live_server_url(str(data.get("server_url") or ""))
     if os.environ.get("TILLION_REVERSE_DRY_RUN") == "1":
         data["dry_run"] = True
     if os.environ.get("TILLION_REVERSE_SERVER"):
@@ -50,4 +66,5 @@ def load_settings() -> dict:
 def save_settings(data: dict) -> None:
     merged = dict(DEFAULTS)
     merged.update(data)
+    merged["server_url"] = _live_server_url(str(merged.get("server_url") or ""))
     settings_path().write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")

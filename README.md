@@ -489,13 +489,13 @@ python -m pytest tests/test_leave_immediate.py -q
 
 개발 안내: [docs/warehouse/README.md](docs/warehouse/README.md)
 
-- PC `/warehouse`에서 주문 엑셀·송장 PDF·긴급을 저장하고, 서버가 합포장 송장에만 마킹한다.
-- **프린터 인쇄**는 단건을 빼고 합포장 송장만 출력한다.
-- 태블릿 `/warehouse/picking`은 출력된 시작번호·끝번호를 받아 빈을 자동 배정한다. 한 카트는 최대 60장이다.
-- 단건은 Windows PC 역발행 프로그램이 상품 스캔 후 저장된 PDF를 출력하고 이지오토에 송장번호·바코드를 넣는다.
+- PC `/warehouse`에서 주문 엑셀·송장 PDF·긴급을 저장하고, 서버가 단건을 뺀 합포장에 로케이션 동선 순으로 마킹한다.
+- **프린터 인쇄**는 시작·끝 번호 없이 PDF 차수나 업체명으로 합포장을 마킹 번호 순으로 한 번에 출력한다.
+- 태블릿 `/warehouse/picking`은 PDF 차수나 업체명을 고른 뒤, 출력된 시작번호·끝번호를 입력하면 빈을 자동 배정한다. 한 카트는 최대 60장이다.
+- 단건은 Windows PC 역발행 프로그램이 상품 스캔 후 저장된 PDF를 출력하고 이지오토에 송장번호·바코드를 넣는다. 기본 서버는 운영 백엔드다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py -q
 ```
 
 ---
@@ -564,6 +564,11 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 ## 변경 이력
 
 ### 2026-12-24
+- **feat(warehouse): 합포장 일괄 출력과 차수·업체별 피킹**
+  - PC 프린터 인쇄는 시작·끝 번호 없이 PDF 차수나 업체명으로 합포장을 마킹 번호 순으로 한 번에 출력한다
+  - 태블릿은 PDF 차수나 업체명을 고른 뒤 출력된 시작·끝 번호로 빈을 배정한다
+  - 단건 역발행 PC 프로그램의 기본 서버는 운영 백엔드다
+  - 검증: `tests/test_picking_print_scope.py`
 - **feat(warehouse): 합포장 마킹 인쇄와 단건 역발행, 카트 빈 60장**
   - 서버가 합포장에 마킹하고, PC 프린터 인쇄는 단건을 제외한다
   - 태블릿은 출력된 시작·끝 번호로 빈을 배정한다. 한 카트 한도는 60장이다

@@ -46,6 +46,8 @@ frontend/tsconfig.tsbuildinfo
 .pytest_cache/
 frontend/.next-review/
 frontend/.next-review2/
+frontend/.next-review3/
+frontend/.next-review4/
 frontend/.next-local/
 
 # Desktop reverse-issue build
