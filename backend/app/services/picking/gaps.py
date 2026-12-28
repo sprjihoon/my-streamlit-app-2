@@ -61,7 +61,8 @@ def list_gaps(con: sqlite3.Connection) -> dict:
         SELECT o.invoice_no, o.recipient_name, TRIM(COALESCE(o.vendor_name, '')),
                COUNT(DISTINCT l.sku) AS skus, COALESCE(SUM(l.qty), 0) AS qty,
                GROUP_CONCAT(DISTINCT l.barcode) AS barcodes,
-               MAX(CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN 1 ELSE 0 END) AS missing_location
+               MAX(CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN 1 ELSE 0 END) AS missing_location,
+               o.mark_no
         FROM wh_order o
         LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
         WHERE o.status IN ('open', 'assigned', 'picked')
@@ -70,10 +71,10 @@ def list_gaps(con: sqlite3.Connection) -> dict:
             WHERE invoice_no IS NOT NULL AND invoice_no != '' AND matched = 1
           )
         GROUP BY o.invoice_no
-        ORDER BY o.invoice_no
+        ORDER BY CASE WHEN o.mark_no IS NULL THEN 1 ELSE 0 END, o.mark_no, o.invoice_no
         """
     ).fetchall()
-    for invoice_no, recipient, vendor, skus, qty, barcodes, missing_location in rows:
+    for invoice_no, recipient, vendor, skus, qty, barcodes, missing_location, _mark_no in rows:
         scan = scans.get(("excel_only", invoice_no, None, None)) or {}
         excel_only.append(
             {
@@ -125,16 +126,17 @@ def list_gaps(con: sqlite3.Connection) -> dict:
                GROUP_CONCAT(DISTINCT CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN l.barcode END) AS empty_barcodes,
                CASE WHEN EXISTS (
                  SELECT 1 FROM wh_pdf_page p WHERE p.invoice_no = o.invoice_no AND p.matched = 1
-               ) THEN 1 ELSE 0 END AS has_pdf
+               ) THEN 1 ELSE 0 END AS has_pdf,
+               o.mark_no
         FROM wh_order o
         LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
         WHERE o.status IN ('open', 'assigned', 'picked')
         GROUP BY o.invoice_no
         HAVING MAX(CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN 1 ELSE 0 END) = 1
-        ORDER BY o.invoice_no
+        ORDER BY CASE WHEN o.mark_no IS NULL THEN 1 ELSE 0 END, o.mark_no, o.invoice_no
         """
     ).fetchall()
-    for invoice_no, recipient, vendor, skus, qty, barcodes, empty_barcodes, has_pdf in loc_rows:
+    for invoice_no, recipient, vendor, skus, qty, barcodes, empty_barcodes, has_pdf, _mark_no in loc_rows:
         scan = scans.get(("missing_location", invoice_no, None, None)) or {}
         missing_location.append(
             {

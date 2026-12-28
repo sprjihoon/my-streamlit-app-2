@@ -16,7 +16,6 @@ export interface MockProduct {
 }
 
 export const MOCK_CART_ID = 'A01';
-export const MOCK_CART_OPTIONS = ['A01', 'A02', 'B01'];
 export const MOCK_CART_DEFAULT_BINS = 30;
 export const MOCK_CART_MAX_BINS = 60;
 export const MOCK_COLUMNS = 10;

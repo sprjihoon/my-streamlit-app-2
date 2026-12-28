@@ -96,17 +96,20 @@ export function createApiAdapter(): PickingAdapter {
       const data = (await request<{
         markMin?: number | null;
         markMax?: number | null;
+        markRanges?: WorkScopeOption['markRanges'];
         pdfBatches?: WorkScopeOption['pdfBatches'];
         vendors?: WorkScopeOption['vendors'];
       }>('GET', '/picking/dashboard')) as {
         markMin?: number | null;
         markMax?: number | null;
+        markRanges?: WorkScopeOption['markRanges'];
         pdfBatches?: WorkScopeOption['pdfBatches'];
         vendors?: WorkScopeOption['vendors'];
       };
       return {
         markMin: data.markMin ?? null,
         markMax: data.markMax ?? null,
+        markRanges: data.markRanges || [],
         pdfBatches: data.pdfBatches || [],
         vendors: data.vendors || [],
       };

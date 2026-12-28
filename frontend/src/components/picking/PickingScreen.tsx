@@ -197,7 +197,10 @@ export function PrintGate({ snap, busy, onBegin }: { snap: PickingSnapshot; busy
   return (
     <div className="wp-center" data-testid="print-gate" data-stage={snap.stage}>
       <div className="wp-muted">
-        카트 {snap.cart.cartId} · 배치 {snap.cart.batchNo} · {PICK_MODE_LABEL[snap.cart.mode]}
+        배치 {snap.cart.batchNo} · {PICK_MODE_LABEL[snap.cart.mode]}
+        {snap.cart.markStart != null && snap.cart.markEnd != null
+          ? ` · 마킹 ${snap.cart.markStart}~${snap.cart.markEnd}`
+          : ''}
       </div>
       <div className="wp-big" data-testid="print-title">
         {printing ? '합포장 라벨 출력 중' : noLabels ? '출력할 합포장 라벨이 없습니다' : '마킹 송장을 빈에 꽂으세요'}

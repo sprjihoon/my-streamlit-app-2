@@ -15,9 +15,9 @@ export const PICK_MODE_LABEL: Record<PickMode, string> = {
   single_only: '단건만',
 };
 
-/** 작업 시작(배치 생성) 요청. 작업자가 태블릿에서 정한다. */
+/** 작업 시작(배치 생성) 요청. 작업자가 태블릿에서 정한다. 카트 번호는 고르지 않는다. */
 export interface StartRequest {
-  cartId: string;
+  cartId?: string;
   mode: PickMode;
   /** 출력된 마킹 송장의 시작번호 */
   markStart: number;
@@ -37,9 +37,16 @@ export interface StartRequest {
   requestId: string;
 }
 
+export interface MarkRangeOption {
+  startNo: number;
+  endNo: number;
+  count: number;
+}
+
 export interface WorkScopeOption {
   markMin?: number | null;
   markMax?: number | null;
+  markRanges?: MarkRangeOption[];
   pdfBatches: {
     fileId: number;
     seq: number;

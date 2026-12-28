@@ -28,7 +28,7 @@ function BatchCard({ batch }: { batch: LiveBatch }) {
     <div style={{ border: '1px solid #e5e7eb', borderRadius: 8, padding: 12, marginBottom: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <strong>
-          카트 {batch.cartId} · {batch.batchNo || batch.batchId}
+          배치 {batch.batchNo || batch.batchId}
         </strong>
         <span>{batch.stageLabel}</span>
       </div>

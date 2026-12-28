@@ -70,9 +70,20 @@ export type WarehouseDashboard = {
   markMin?: number | null;
   markMax?: number | null;
   unmarkedCombo?: number;
-  pdfBatches?: { fileId: number; seq: number; filename: string; pageCount: number; createdAt: string; comboCount: number }[];
-  vendors?: { name: string; comboCount: number }[];
+  pdfBatches?: {
+    fileId: number;
+    seq: number;
+    filename: string;
+    pageCount: number;
+    createdAt: string;
+    comboCount: number;
+    markedCount?: number;
+    markMin?: number | null;
+    markMax?: number | null;
+  }[];
+  vendors?: { name: string; comboCount: number; markedCount?: number; markMin?: number | null; markMax?: number | null }[];
   comboOpen?: number;
+  markRanges?: { startNo: number; endNo: number; count: number }[];
   gaps?: WarehouseGaps;
 };
 
@@ -97,6 +108,8 @@ export type WarehouseOrder = {
 export type PrintScope = {
   pdfFileId?: number | null;
   vendorName?: string | null;
+  startNo?: number | null;
+  endNo?: number | null;
 };
 
 export type UrgentCandidate = {
@@ -313,6 +326,8 @@ export function markPdfUrl(scope: PrintScope = {}) {
   const url = new URL(`${API_BASE}/picking/marks/pdf`);
   if (scope.pdfFileId) url.searchParams.set('pdfFileId', String(scope.pdfFileId));
   if (scope.vendorName) url.searchParams.set('vendorName', scope.vendorName);
+  if (scope.startNo) url.searchParams.set('startNo', String(scope.startNo));
+  if (scope.endNo) url.searchParams.set('endNo', String(scope.endNo));
   if (auth) url.searchParams.set('token', auth);
   return url.toString();
 }

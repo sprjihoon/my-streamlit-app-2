@@ -15,6 +15,20 @@ from backend.app.services.picking.batch_planner import (
 from backend.app.services.picking.print_job import missing_pdf_invoices
 
 MAX_CART_BINS = 60
+MARK_RANGE_SIZE = 30
+
+
+def mark_ranges(mark_min: int | None, mark_max: int | None, size: int = MARK_RANGE_SIZE) -> list[dict]:
+    if mark_min is None or mark_max is None or mark_max < mark_min:
+        return []
+    ranges = []
+    start = int(mark_min)
+    last = int(mark_max)
+    while start <= last:
+        end = min(last, start + size - 1)
+        ranges.append({"startNo": start, "endNo": end, "count": end - start + 1})
+        start = end + 1
+    return ranges
 
 
 def _has_pdf(con: sqlite3.Connection, invoice_no: str) -> bool:
@@ -138,11 +152,19 @@ def print_scope_options(con: sqlite3.Connection) -> dict:
                 **_mark_span(pdf_marks.get(file_id, [])),
             }
         )
+    pdf_batches.sort(key=lambda item: (item["markMin"] is None, item["markMin"] or 0, item["seq"]))
     vendors = [
         {"name": name, "comboCount": count, **_mark_span(vendor_marks.get(name, []))}
-        for name, count in sorted(vendor_counts.items(), key=lambda item: item[0])
+        for name, count in vendor_counts.items()
     ]
-    return {"pdfBatches": pdf_batches, "vendors": vendors, "comboOpen": len(combo_open)}
+    vendors.sort(key=lambda item: (item["markMin"] is None, item["markMin"] or 0, item["name"]))
+    summary = mark_summary(con)
+    return {
+        "pdfBatches": pdf_batches,
+        "vendors": vendors,
+        "comboOpen": len(combo_open),
+        "markRanges": mark_ranges(summary.get("markMin"), summary.get("markMax")),
+    }
 
 
 def assign_combo_marks(
@@ -213,6 +235,10 @@ def mark_summary(con: sqlite3.Connection) -> dict:
         "markMin": int(marked_open[1]) if marked_open[1] is not None else None,
         "markMax": int(marked_open[2]) if marked_open[2] is not None else None,
         "unmarkedCombo": unmarked_combo,
+        "markRanges": mark_ranges(
+            int(marked_open[1]) if marked_open[1] is not None else None,
+            int(marked_open[2]) if marked_open[2] is not None else None,
+        ),
     }
 
 

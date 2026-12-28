@@ -60,7 +60,7 @@ SEEN_LIMIT = 40
 
 
 class StartPreviewRequest(BaseModel):
-    cartId: str
+    cartId: str = "A01"
     mode: str
     markStart: int = 1
     markEnd: int = 30

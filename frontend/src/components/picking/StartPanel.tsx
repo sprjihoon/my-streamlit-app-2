@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { PickingAdapter } from '@/lib/picking/adapter';
-import { MOCK_CART_DEFAULT_BINS, MOCK_CART_MAX_BINS, MOCK_CART_OPTIONS } from '@/lib/picking/mock-data';
+import { MOCK_CART_DEFAULT_BINS, MOCK_CART_ID, MOCK_CART_MAX_BINS } from '@/lib/picking/mock-data';
 import {
   PICK_MODE_LABEL,
   type PickMode,
@@ -14,20 +14,19 @@ import {
 const PREFS_KEY = 'wp_start_prefs';
 
 interface Prefs {
-  cartId: string;
   mode: PickMode;
   markStart: number;
   markEnd: number;
   singleToteCount: number;
   singleToteCapacity: number;
   binCapacity: number | null;
-  workKind: 'all' | 'pdf' | 'vendor';
+  workKind: 'all' | 'range' | 'pdf' | 'vendor';
   pdfFileId: number | null;
   vendorName: string;
+  markRangeKey: string;
 }
 
 const DEFAULTS: Prefs = {
-  cartId: MOCK_CART_OPTIONS[0],
   mode: 'multi_single',
   markStart: 1,
   markEnd: MOCK_CART_DEFAULT_BINS,
@@ -37,6 +36,7 @@ const DEFAULTS: Prefs = {
   workKind: 'all',
   pdfFileId: null,
   vendorName: '',
+  markRangeKey: '',
 };
 
 function loadPrefs(): Prefs {
@@ -119,10 +119,12 @@ export function StartPanel({
       .then((next) => {
         setOptions(next);
         setPrefs((prev) => {
-          const pdfFileId = prev.pdfFileId ?? next.pdfBatches[next.pdfBatches.length - 1]?.fileId ?? null;
+          const pdfFileId = prev.pdfFileId ?? next.pdfBatches[0]?.fileId ?? null;
           const vendorName = prev.vendorName || next.vendors[0]?.name || '';
-          const range = rangeForScope(prev.workKind, next, pdfFileId, vendorName);
-          return { ...prev, pdfFileId, vendorName, ...(range ?? {}) };
+          const firstRange = next.markRanges?.[0];
+          const markRangeKey = prev.markRangeKey || (firstRange ? `${firstRange.startNo}-${firstRange.endNo}` : '');
+          const range = rangeForScope(prev.workKind, next, pdfFileId, vendorName, markRangeKey);
+          return { ...prev, pdfFileId, vendorName, markRangeKey, ...(range ?? {}) };
         });
       })
       .catch(() => setOptions({ pdfBatches: [], vendors: [] }));
@@ -136,7 +138,7 @@ export function StartPanel({
   const rangeOk = !hasTop || (prefs.markStart >= 1 && prefs.markEnd >= prefs.markStart && binsUsed <= MOCK_CART_MAX_BINS);
 
   const request = {
-    cartId: prefs.cartId,
+    cartId: MOCK_CART_ID,
     mode: prefs.mode,
     markStart: prefs.markStart,
     markEnd: prefs.markEnd,
@@ -188,7 +190,7 @@ export function StartPanel({
   const rangeFromMarks = (markMin: number | null | undefined, markMax: number | null | undefined) => {
     if (markMin == null || markMax == null) return null;
     const markStart = markMin;
-    const markEnd = Math.min(markMax, markStart + MOCK_CART_MAX_BINS - 1);
+    const markEnd = Math.min(markMax, markStart + MOCK_CART_DEFAULT_BINS - 1);
     return { markStart, markEnd };
   };
 
@@ -202,9 +204,14 @@ export function StartPanel({
     next: WorkScopeOption,
     pdfFileId: number | null,
     vendorName: string,
+    markRangeKey: string,
   ) => {
+    if (kind === 'range') {
+      const selected = (next.markRanges || []).find((item) => `${item.startNo}-${item.endNo}` === markRangeKey) ?? next.markRanges?.[0];
+      return selected ? { markStart: selected.startNo, markEnd: selected.endNo } : null;
+    }
     if (kind === 'pdf') {
-      const batch = next.pdfBatches.find((item) => item.fileId === pdfFileId) ?? next.pdfBatches[next.pdfBatches.length - 1];
+      const batch = next.pdfBatches.find((item) => item.fileId === pdfFileId) ?? next.pdfBatches[0];
       return rangeFromMarks(batch?.markMin, batch?.markMax);
     }
     if (kind === 'vendor') {
@@ -218,22 +225,12 @@ export function StartPanel({
     <div className="wp-panel" data-testid="start-panel">
       <div className="wp-panel-col">
         <div className="wp-field">
-          <label>카트</label>
-          <div className="wp-seg">
-            {MOCK_CART_OPTIONS.map((id) => (
-              <button key={id} type="button" className={id === prefs.cartId ? 'is-on' : ''} data-testid={`cart-${id}`} onClick={() => set({ cartId: id })}>
-                {id}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="wp-field">
           <label>작업 단위</label>
           <div className="wp-seg">
             {(
               [
                 ['all', '전체'],
+                ['range', '마킹 번호'],
                 ['pdf', 'PDF 차수'],
                 ['vendor', '업체명'],
               ] as const
@@ -244,8 +241,17 @@ export function StartPanel({
                 className={prefs.workKind === kind ? 'is-on' : ''}
                 data-testid={`work-${kind}`}
                 onClick={() => {
+                  if (kind === 'range') {
+                    const selected = (options.markRanges || []).find((item) => `${item.startNo}-${item.endNo}` === prefs.markRangeKey) ?? options.markRanges?.[0];
+                    set({
+                      workKind: kind,
+                      markRangeKey: selected ? `${selected.startNo}-${selected.endNo}` : '',
+                      ...(selected ? { markStart: selected.startNo, markEnd: selected.endNo } : {}),
+                    });
+                    return;
+                  }
                   if (kind === 'pdf') {
-                    const batch = options.pdfBatches.find((item) => item.fileId === prefs.pdfFileId) ?? options.pdfBatches[options.pdfBatches.length - 1];
+                    const batch = options.pdfBatches.find((item) => item.fileId === prefs.pdfFileId) ?? options.pdfBatches[0];
                     set({ workKind: kind, pdfFileId: batch?.fileId ?? null });
                     applyScopeRange(batch?.markMin ?? null, batch?.markMax ?? null);
                     return;
@@ -266,6 +272,30 @@ export function StartPanel({
           </div>
         </div>
 
+        {prefs.workKind === 'range' && (
+          <div className="wp-field">
+            <label>마킹 번호</label>
+            <select
+              className="wp-select"
+              data-testid="work-mark-range"
+              value={prefs.markRangeKey}
+              onChange={(event) => {
+                const selected = (options.markRanges || []).find((item) => `${item.startNo}-${item.endNo}` === event.target.value);
+                set({
+                  markRangeKey: event.target.value,
+                  ...(selected ? { markStart: selected.startNo, markEnd: selected.endNo } : {}),
+                });
+              }}
+            >
+              {(options.markRanges || []).map((range) => (
+                <option key={`${range.startNo}-${range.endNo}`} value={`${range.startNo}-${range.endNo}`}>
+                  {range.startNo}~{range.endNo} ({range.count}장)
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {prefs.workKind === 'pdf' && (
           <div className="wp-field">
             <label>송장 PDF 차수</label>
@@ -282,7 +312,7 @@ export function StartPanel({
             >
               {options.pdfBatches.map((batch) => (
                 <option key={batch.fileId} value={batch.fileId}>
-                  {batch.seq}차 · {batch.filename} · 마킹 {batch.markedCount}장
+                  {batch.markMin != null && batch.markMax != null ? `${batch.markMin}~${batch.markMax}` : '마킹 없음'} · {batch.seq}차 · {batch.filename}
                 </option>
               ))}
             </select>
@@ -304,7 +334,7 @@ export function StartPanel({
             >
               {options.vendors.map((vendor) => (
                 <option key={vendor.name} value={vendor.name}>
-                  {vendor.name} · 마킹 {vendor.markedCount}장
+                  {vendor.markMin != null && vendor.markMax != null ? `${vendor.markMin}~${vendor.markMax}` : '마킹 없음'} · {vendor.name}
                 </option>
               ))}
             </select>
@@ -410,7 +440,7 @@ export function StartPanel({
         <div className="wp-note" style={{ marginTop: 6 }}>
           {adapter.kind === 'mock'
             ? '서버가 미리 마킹한 송장 번호를 입력하면 빈이 자동 배정됩니다. 이 화면은 Mock 데이터로 동작합니다.'
-            : 'PDF 차수나 업체명을 고른 뒤, 출력된 송장의 시작번호와 끝번호를 입력하면 그 구간이 카트 빈에 자동 배정됩니다.'}
+            : '마킹 번호는 1~30, 31~60처럼 고르고, 출력된 시작번호와 끝번호를 확인하면 그 구간이 카트 빈에 자동 배정됩니다.'}
         </div>
         <div style={{ flex: 1 }} />
         <button
@@ -423,7 +453,8 @@ export function StartPanel({
             !preview ||
             (preview.invoices === 0 && preview.singles === 0) ||
             (prefs.workKind === 'pdf' && !prefs.pdfFileId) ||
-            (prefs.workKind === 'vendor' && !prefs.vendorName)
+            (prefs.workKind === 'vendor' && !prefs.vendorName) ||
+            (prefs.workKind === 'range' && !prefs.markRangeKey)
           }
           onClick={() => {
             window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));

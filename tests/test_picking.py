@@ -304,6 +304,33 @@ def test_cart_bin_limit_allows_up_to_60(isolated_runtime, tmp_path):
     assert "마킹되지 않은" in allowed.json()["detail"]["message"]
 
 
+def test_start_batch_without_cart_id(isolated_runtime, tmp_path):
+    db_path = tmp_path / "billing.db"
+    token = _seed_user(db_path)
+    _seed_orders(db_path)
+    _seed_pdfs(db_path, ["INV-1001", "INV-1002"])
+    client = TestClient(app)
+    marked = client.post(f"/picking/marks/assign?token={token}")
+    assert marked.status_code == 200, marked.text
+    start = client.post(
+        f"/picking/batches?token={token}",
+        json={
+            "mode": "multi_only",
+            "markStart": 1,
+            "markEnd": 2,
+            "singleToteCount": 0,
+            "singleToteCapacity": 50,
+            "requestId": "start-no-cart",
+        },
+    )
+    assert start.status_code == 200, start.text
+    snap = start.json()
+    assert snap["cart"]["markStart"] == 1
+    assert snap["cart"]["markEnd"] == 2
+    assert snap["bins"][0]["markNo"] == 1
+    assert snap["bins"][1]["markNo"] == 2
+
+
 def test_picking_requires_login(isolated_runtime):
     client = TestClient(app)
     res = client.post(

@@ -31,13 +31,23 @@ export default function WarehouseDeskPage() {
   const [busy, setBusy] = useState('');
   const [urgent, setUrgent] = useState({ name: '', phone: '', barcode: '', invoiceNo: '' });
   const [candidates, setCandidates] = useState<UrgentCandidate[]>([]);
-  const [printKind, setPrintKind] = useState<'all' | 'pdf' | 'vendor'>('all');
+  const [printKind, setPrintKind] = useState<'all' | 'range' | 'pdf' | 'vendor'>('all');
   const [pdfFileId, setPdfFileId] = useState<number | ''>('');
   const [vendorName, setVendorName] = useState('');
+  const [markRangeKey, setMarkRangeKey] = useState('');
   const [selectedGap, setSelectedGap] = useState<WarehouseGapItem | null>(null);
   const [gapBarcode, setGapBarcode] = useState('');
 
+  const markSpan = (min?: number | null, max?: number | null) => {
+    if (min == null || max == null) return '마킹 없음';
+    return min === max ? `마킹 ${min}` : `마킹 ${min}~${max}`;
+  };
+
   const printScope = (): PrintScope => {
+    if (printKind === 'range' && markRangeKey) {
+      const [startNo, endNo] = markRangeKey.split('-').map(Number);
+      return { startNo, endNo };
+    }
     if (printKind === 'pdf' && pdfFileId) return { pdfFileId };
     if (printKind === 'vendor' && vendorName) return { vendorName };
     return {};
@@ -48,12 +58,16 @@ export default function WarehouseDeskPage() {
     setDashboard(nextDashboard);
     setOrders(nextOrders.orders);
     if (!pdfFileId && nextDashboard.pdfBatches?.length) {
-      setPdfFileId(nextDashboard.pdfBatches[nextDashboard.pdfBatches.length - 1].fileId);
+      setPdfFileId(nextDashboard.pdfBatches[0].fileId);
     }
     if (!vendorName && nextDashboard.vendors?.length) {
       setVendorName(nextDashboard.vendors[0].name);
     }
-  }, [pdfFileId, vendorName]);
+    if (!markRangeKey && nextDashboard.markRanges?.length) {
+      const first = nextDashboard.markRanges[0];
+      setMarkRangeKey(`${first.startNo}-${first.endNo}`);
+    }
+  }, [pdfFileId, vendorName, markRangeKey]);
 
   useEffect(() => {
     void refresh().catch((error: Error) => setMessage({ type: 'error', text: error.message }));
@@ -381,7 +395,7 @@ export default function WarehouseDeskPage() {
       <Card title="합포장 송장 인쇄" style={{ marginTop: 16 }}>
         <p>
           단건 송장은 인쇄하지 않습니다. 서버가 합포장에 로케이션 동선 순으로 마킹하고, 송장은 마킹 번호 순서대로 출력됩니다.
-          차수나 업체 단위로 100장 이상도 한 번에 뽑습니다. 태블릿 작업자가 출력된 시작번호와 끝번호를 입력하면 빈이 자동 배정됩니다.
+          마킹 번호는 1~30, 31~60처럼 고르고, 전체·차수·업체 단위로 100장 이상도 한 번에 뽑습니다. 태블릿 작업자가 출력된 시작번호와 끝번호를 입력하면 빈이 자동 배정됩니다.
         </p>
         <p>
           현재 마킹:{' '}
@@ -395,14 +409,32 @@ export default function WarehouseDeskPage() {
             <select
               data-testid="print-kind"
               value={printKind}
-              onChange={(e) => setPrintKind(e.target.value as 'all' | 'pdf' | 'vendor')}
+              onChange={(e) => setPrintKind(e.target.value as 'all' | 'range' | 'pdf' | 'vendor')}
               style={{ marginLeft: 6 }}
             >
               <option value="all">전체 합포장</option>
+              <option value="range">마킹 번호</option>
               <option value="pdf">송장 PDF 차수</option>
               <option value="vendor">업체명</option>
             </select>
           </label>
+          {printKind === 'range' && (
+            <label>
+              마킹 번호
+              <select
+                data-testid="print-mark-range"
+                value={markRangeKey}
+                onChange={(e) => setMarkRangeKey(e.target.value)}
+                style={{ marginLeft: 6 }}
+              >
+                {(dashboard?.markRanges ?? []).map((range) => (
+                  <option key={`${range.startNo}-${range.endNo}`} value={`${range.startNo}-${range.endNo}`}>
+                    {range.startNo}~{range.endNo} ({range.count}장)
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {printKind === 'pdf' && (
             <label>
               PDF 차수
@@ -414,7 +446,7 @@ export default function WarehouseDeskPage() {
               >
                 {(dashboard?.pdfBatches ?? []).map((batch) => (
                   <option key={batch.fileId} value={batch.fileId}>
-                    {batch.seq}차 · {batch.filename} · 합포장 {batch.comboCount}장
+                    {markSpan(batch.markMin, batch.markMax)} · {batch.seq}차 · {batch.filename} · 합포장 {batch.comboCount}장
                   </option>
                 ))}
               </select>
@@ -431,7 +463,7 @@ export default function WarehouseDeskPage() {
               >
                 {(dashboard?.vendors ?? []).map((vendor) => (
                   <option key={vendor.name} value={vendor.name}>
-                    {vendor.name} · 합포장 {vendor.comboCount}장
+                    {markSpan(vendor.markMin, vendor.markMax)} · {vendor.name} · 합포장 {vendor.comboCount}장
                   </option>
                 ))}
               </select>
@@ -445,6 +477,7 @@ export default function WarehouseDeskPage() {
           onClick={() =>
             void run('print', async () => {
               const scope = printScope();
+              if (printKind === 'range' && (!scope.startNo || !scope.endNo)) throw new Error('출력할 마킹 번호를 선택하세요.');
               if (printKind === 'pdf' && !scope.pdfFileId) throw new Error('출력할 PDF 차수를 선택하세요.');
               if (printKind === 'vendor' && !scope.vendorName) throw new Error('출력할 업체명을 선택하세요.');
               const result = await printMarkedInvoices(scope);

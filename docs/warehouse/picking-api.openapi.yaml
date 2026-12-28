@@ -223,9 +223,9 @@ components:
       enum: [multi_only, multi_single, single_only]
     StartPreviewRequest:
       type: object
-      required: [cartId, mode, markStart, markEnd, singleToteCount, singleToteCapacity]
+      required: [mode, markStart, markEnd, singleToteCount, singleToteCapacity]
       properties:
-        cartId: { type: string }
+        cartId: { type: string, description: 선택 값. 없으면 서버가 기본값을 쓴다 }
         mode: { $ref: '#/components/schemas/PickMode' }
         markStart: { type: integer }
         markEnd: { type: integer }

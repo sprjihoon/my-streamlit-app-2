@@ -9,7 +9,16 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
+from backend.app.services.picking.marking import mark_ranges
 from tests.test_picking import _seed_user
+
+
+def test_mark_ranges_split_every_thirty():
+    assert mark_ranges(1, 45) == [
+        {"startNo": 1, "endNo": 30, "count": 30},
+        {"startNo": 31, "endNo": 45, "count": 15},
+    ]
+    assert mark_ranges(None, None) == []
 
 
 def _excel_bytes() -> bytes:
@@ -147,7 +156,14 @@ def test_combo_print_follows_mark_order_by_pdf_or_vendor(isolated_runtime, tmp_p
 
     dashboard = client.get(f"/picking/dashboard?token={token}").json()
     assert len(dashboard["pdfBatches"]) == 2
+    assert dashboard["pdfBatches"][0]["markMin"] <= dashboard["pdfBatches"][1]["markMin"]
+    assert dashboard["markRanges"] == [{"startNo": 1, "endNo": 3, "count": 3}]
     assert {item["name"] for item in dashboard["vendors"]} == {"봄날", "여름"}
+    assert dashboard["vendors"][0]["markMin"] <= dashboard["vendors"][1]["markMin"]
+
+    ranged = client.post(f"/picking/marks/print?token={token}", json={"startNo": 1, "endNo": 2})
+    assert ranged.status_code == 200, ranged.text
+    assert [item["markNo"] for item in ranged.json()["invoices"]] == [1, 2]
 
     wrong_vendor = client.post(
         f"/picking/preview?token={token}",

@@ -1,6 +1,7 @@
 import type { PickingAdapter } from './adapter';
 import {
   MOCK_CART_DEFAULT_BINS,
+  MOCK_CART_ID,
   MOCK_CART_MAX_BINS,
   MOCK_COLUMNS,
   MOCK_PRODUCTS,
@@ -393,7 +394,13 @@ export function createMockAdapter(): PickingAdapter {
     kind: 'mock',
 
     async workOptions() {
-      return { markMin: 1, markMax: MOCK_CART_DEFAULT_BINS, pdfBatches: [], vendors: [] };
+      return {
+        markMin: 1,
+        markMax: MOCK_CART_DEFAULT_BINS,
+        markRanges: [{ startNo: 1, endNo: MOCK_CART_DEFAULT_BINS, count: MOCK_CART_DEFAULT_BINS }],
+        pdfBatches: [],
+        vendors: [],
+      };
     },
 
     async preview(req) {
@@ -430,7 +437,7 @@ export function createMockAdapter(): PickingAdapter {
         const batch: Batch = {
           id: `B-${Date.now()}`,
           cart: {
-            cartId: req.cartId,
+            cartId: req.cartId || MOCK_CART_ID,
             batchNo: nextBatchNo(),
             mode: req.mode,
             binCount: useTop ? invoiceCount : 0,

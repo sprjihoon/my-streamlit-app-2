@@ -140,7 +140,10 @@ function PickingReady({ adapter }: { adapter: PickingAdapter }) {
         <div className="wp-header-right">
           {snapshot && (
             <span data-testid="cart-batch">
-              카트 {snapshot.cart.cartId} / 배치 {snapshot.cart.batchNo}
+              배치 {snapshot.cart.batchNo}
+              {snapshot.cart.markStart != null && snapshot.cart.markEnd != null
+                ? ` · 마킹 ${snapshot.cart.markStart}~${snapshot.cart.markEnd}`
+                : ''}
             </span>
           )}
           {workerName && <span className="wp-pill" data-testid="worker-name">{workerName}</span>}
