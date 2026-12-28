@@ -331,6 +331,37 @@ def test_start_batch_without_cart_id(isolated_runtime, tmp_path):
     assert snap["bins"][1]["markNo"] == 2
 
 
+def test_mark_stamp_is_black_on_post_label_bottom_right():
+    import fitz
+
+    from backend.app.services.picking.print_job import _stamp_mark
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((20, 40), "신청일")
+    page.draw_rect(fitz.Rect(241, 217, 391, 251))
+    page.insert_text((6, 294), "[총 4개]")
+    _stamp_mark(page, {"markNo": 1})
+
+    marks = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            text = "".join(span["text"] for span in line.get("spans", []))
+            if text.strip() == "01":
+                span = line["spans"][0]
+                marks.append((span["bbox"], span["color"], span["size"]))
+    assert len(marks) == 1
+    bbox, color, size = marks[0]
+    assert color == 0
+    assert size == 22
+    assert bbox[0] > 350
+    assert bbox[1] > 250
+    assert bbox[2] < 420
+    assert bbox[3] < 300
+    assert bbox[3] < 800
+    doc.close()
+
+
 def test_picking_requires_login(isolated_runtime):
     client = TestClient(app)
     res = client.post(

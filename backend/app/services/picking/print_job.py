@@ -32,9 +32,45 @@ def missing_pdf_invoices(con: sqlite3.Connection, invoice_nos: list[str]) -> lis
     return missing
 
 
+_MARK_FONTSIZE = 22
+_MARK_COLOR = (0, 0, 0)
+_MARK_MARGIN = 8
+
+
 def _stamp_label(item: dict) -> str:
     number = int(item.get("markNo") or item.get("bin") or 0)
     return f"{number:02d}" if number < 100 else str(number)
+
+
+def _label_rect(page):
+    """A4 PDF 안의 우체국 송장 영역. 남는 A4 여백에는 찍지 않는다."""
+    import fitz
+
+    box = None
+    for block in page.get_text("blocks"):
+        rect = fitz.Rect(block[:4])
+        box = rect if box is None else (box | rect)
+    for drawing in page.get_drawings():
+        rect = drawing.get("rect")
+        if rect:
+            box = rect if box is None else (box | rect)
+    for image in page.get_image_info():
+        bbox = image.get("bbox")
+        if bbox:
+            rect = fitz.Rect(bbox)
+            box = rect if box is None else (box | rect)
+    return box if box is not None else page.rect
+
+
+def _stamp_mark(page, item: dict) -> None:
+    import fitz
+
+    label = _stamp_label(item)
+    box = _label_rect(page)
+    width = fitz.get_text_length(label, fontsize=_MARK_FONTSIZE)
+    x = max(box.x0, box.x1 - _MARK_MARGIN - width)
+    y = min(page.rect.y1 - 2, box.y1 - 4)
+    page.insert_text((x, y), label, fontsize=_MARK_FONTSIZE, color=_MARK_COLOR)
 
 
 def _build_stamped_pdf(con: sqlite3.Connection, invoices: list[dict], filename: str) -> str:
@@ -48,8 +84,7 @@ def _build_stamped_pdf(con: sqlite3.Connection, invoices: list[dict], filename: 
         src = fitz.open(found[0])
         out.insert_pdf(src, from_page=found[1], to_page=found[1])
         src.close()
-        page = out[-1]
-        page.insert_text((18, 28), _stamp_label(item), fontsize=22, color=(0.85, 0.1, 0.1))
+        _stamp_mark(out[-1], item)
     path = warehouse_dir() / "print" / filename
     out.save(path)
     out.close()
