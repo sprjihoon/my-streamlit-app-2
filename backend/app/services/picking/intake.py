@@ -335,11 +335,21 @@ def save_pdf(con: sqlite3.Connection, content: bytes, filename: str, worker: str
     }
 
 
-def find_urgent_candidates(con: sqlite3.Connection, name: str, phone: str, barcode: str, invoice_no: str) -> list[dict]:
+def find_urgent_candidates(
+    con: sqlite3.Connection,
+    name: str,
+    phone: str,
+    barcode: str,
+    invoice_no: str,
+    query: str = "",
+) -> list[dict]:
     invoice = normalize_invoice(invoice_no)
     phone_digits = digits(phone)
     name = (name or "").strip()
     barcode = (barcode or "").strip()
+    query = (query or "").strip()
+    query_invoice = normalize_invoice(query)
+    query_digits = digits(query)
     rows = con.execute(
         """
         SELECT o.invoice_no, o.recipient_name, o.phone, o.status, o.urgent,
@@ -354,19 +364,33 @@ def find_urgent_candidates(con: sqlite3.Connection, name: str, phone: str, barco
     for row in rows:
         score = 0
         reasons = []
-        if invoice and row[0] == invoice:
-            score += 5
-            reasons.append("송장번호")
-        if phone_digits and digits(row[2]) == phone_digits:
-            score += 3
-            reasons.append("연락처")
-        if name and name in (row[1] or ""):
-            score += 2
-            reasons.append("이름")
-        barcodes = (row[5] or "").split(",")
-        if barcode and barcode in barcodes:
-            score += 2
-            reasons.append("바코드")
+        barcodes = [item for item in (row[5] or "").split(",") if item]
+        if query:
+            if query_invoice and query_invoice in (row[0] or ""):
+                score += 5
+                reasons.append("송장번호")
+            if query_digits and query_digits in digits(row[2]):
+                score += 3
+                reasons.append("연락처")
+            if query in (row[1] or ""):
+                score += 2
+                reasons.append("이름")
+            if any(query in item or query_invoice and query_invoice in item for item in barcodes):
+                score += 2
+                reasons.append("바코드")
+        else:
+            if invoice and row[0] == invoice:
+                score += 5
+                reasons.append("송장번호")
+            if phone_digits and digits(row[2]) == phone_digits:
+                score += 3
+                reasons.append("연락처")
+            if name and name in (row[1] or ""):
+                score += 2
+                reasons.append("이름")
+            if barcode and barcode in barcodes:
+                score += 2
+                reasons.append("바코드")
         if score:
             hits.append(
                 {

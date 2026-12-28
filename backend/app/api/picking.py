@@ -139,6 +139,7 @@ class UrgentSearchRequest(BaseModel):
     phone: str = ""
     barcode: str = ""
     invoiceNo: str = ""
+    query: str = ""
 
 
 class UrgentRegisterRequest(UrgentSearchRequest):
@@ -1164,10 +1165,10 @@ def search_urgent(
 ):
     require_user(token, authorization)
     ensure_picking_tables()
-    if not any([req.name.strip(), req.phone.strip(), req.barcode.strip(), req.invoiceNo.strip()]):
+    if not any([req.query.strip(), req.name.strip(), req.phone.strip(), req.barcode.strip(), req.invoiceNo.strip()]):
         _fail(400, "validation", "이름, 연락처, 바코드, 송장번호 중 하나를 입력하세요.")
     with get_connection() as con:
-        return {"candidates": find_urgent_candidates(con, req.name, req.phone, req.barcode, req.invoiceNo)}
+        return {"candidates": find_urgent_candidates(con, req.name, req.phone, req.barcode, req.invoiceNo, req.query)}
 
 
 @router.get("/urgent")

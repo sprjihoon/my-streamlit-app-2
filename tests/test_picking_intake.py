@@ -89,6 +89,11 @@ def test_excel_pdf_urgent_feed_tablet_batch(isolated_runtime, tmp_path):
     assert search.status_code == 200
     assert search.json()["candidates"][0]["invoiceNo"] == "689012345678"
 
+    for query in ("김긴급", "010-1111-2222", "880111", "689012345678"):
+        found = client.post(f"/picking/urgent/search?token={token}", json={"query": query})
+        assert found.status_code == 200, found.text
+        assert found.json()["candidates"][0]["invoiceNo"] == "689012345678"
+
     urgent = client.post(
         f"/picking/urgent?token={token}",
         json={"name": "김긴급", "phone": "01011112222", "barcode": "880111", "invoiceNo": "689012345678"},

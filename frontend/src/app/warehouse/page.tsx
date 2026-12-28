@@ -50,7 +50,7 @@ export default function WarehouseDeskPage() {
   const [urgentItems, setUrgentItems] = useState<UrgentItem[]>([]);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState('');
-  const [urgent, setUrgent] = useState({ name: '', phone: '', barcode: '', invoiceNo: '' });
+  const [urgentQuery, setUrgentQuery] = useState('');
   const [candidates, setCandidates] = useState<UrgentCandidate[]>([]);
   const [printKind, setPrintKind] = useState<'all' | 'range' | 'pdf' | 'vendor'>('all');
   const [pdfFileId, setPdfFileId] = useState<number | ''>('');
@@ -517,41 +517,34 @@ export default function WarehouseDeskPage() {
       </Card>
 
       <Card title="긴급·우선순위 등록" style={{ marginTop: 16 }}>
-        <p>이름, 연락처, 바코드, 송장번호로 저장된 주문을 찾아 긴급으로 표시합니다. 마킹 전에 등록하면 앞 번호를 받습니다. 등록된 건은 아래 목록에서 바로 삭제할 수 있습니다.</p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
-          <input data-testid="urgent-name" placeholder="이름" value={urgent.name} onChange={(e) => setUrgent({ ...urgent, name: e.target.value })} />
-          <input data-testid="urgent-phone" placeholder="연락처" value={urgent.phone} onChange={(e) => setUrgent({ ...urgent, phone: e.target.value })} />
-          <input data-testid="urgent-barcode" placeholder="바코드" value={urgent.barcode} onChange={(e) => setUrgent({ ...urgent, barcode: e.target.value })} />
-          <input data-testid="urgent-invoice" placeholder="송장번호" value={urgent.invoiceNo} onChange={(e) => setUrgent({ ...urgent, invoiceNo: e.target.value })} />
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <p>이름, 연락처, 바코드, 송장번호 중 무엇을 넣어도 저장된 주문을 찾습니다. 마킹 전에 등록하면 앞 번호를 받습니다. 등록된 건은 아래 목록에서 바로 삭제할 수 있습니다.</p>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            data-testid="urgent-query"
+            placeholder="이름, 연락처, 바코드, 송장번호"
+            value={urgentQuery}
+            onChange={(e) => setUrgentQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                (e.currentTarget.nextElementSibling as HTMLButtonElement | null)?.click();
+              }
+            }}
+            style={{ minWidth: 280, flex: 1 }}
+          />
           <button
             type="button"
             data-testid="urgent-search"
-            disabled={Boolean(busy)}
+            disabled={Boolean(busy) || !urgentQuery.trim()}
             onClick={() =>
               void run('search', async () => {
-                const result = await searchUrgent(urgent);
+                const result = await searchUrgent({ query: urgentQuery.trim() });
                 setCandidates(result.candidates);
                 if (!result.candidates.length) setMessage({ type: 'error', text: '일치하는 미처리 주문이 없습니다.' });
               })
             }
           >
             주문 찾기
-          </button>
-          <button
-            type="button"
-            data-testid="urgent-register-direct"
-            disabled={Boolean(busy) || !urgent.invoiceNo.trim()}
-            onClick={() =>
-              void run('urgent', async () => {
-                await registerUrgent({ ...urgent, invoiceNo: urgent.invoiceNo.trim() });
-                setCandidates([]);
-                setMessage({ type: 'success', text: `${urgent.invoiceNo.trim()} 긴급 등록 완료` });
-              })
-            }
-          >
-            송장번호로 등록
           </button>
         </div>
         {candidates.length > 0 && (
@@ -579,7 +572,7 @@ export default function WarehouseDeskPage() {
                       disabled={Boolean(busy) || item.urgent}
                       onClick={() =>
                         void run('urgent', async () => {
-                          await registerUrgent({ ...urgent, invoiceNo: item.invoiceNo });
+                          await registerUrgent({ invoiceNo: item.invoiceNo, name: urgentQuery.trim() });
                           setCandidates([]);
                           setMessage({ type: 'success', text: `${item.invoiceNo} 긴급 등록 완료` });
                         })

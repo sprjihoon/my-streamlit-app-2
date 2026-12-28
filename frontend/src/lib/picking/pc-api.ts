@@ -298,14 +298,14 @@ export async function fetchGapPdfBlob(fileId: number, pageIndex: number) {
   return response.blob();
 }
 
-export function searchUrgent(payload: { name: string; phone: string; barcode: string; invoiceNo: string }) {
+export function searchUrgent(payload: { query?: string; name?: string; phone?: string; barcode?: string; invoiceNo?: string }) {
   return request<{ candidates: UrgentCandidate[] }>('/picking/urgent/search', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
-export function registerUrgent(payload: { name: string; phone: string; barcode: string; invoiceNo: string }) {
+export function registerUrgent(payload: { name?: string; phone?: string; barcode?: string; invoiceNo: string }) {
   return request<{ ok: boolean; invoiceNo: string; items: UrgentItem[] }>('/picking/urgent', {
     method: 'POST',
     body: JSON.stringify(payload),
