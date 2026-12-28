@@ -69,6 +69,8 @@ export type WarehouseDashboard = {
   markedOpen?: number;
   markMin?: number | null;
   markMax?: number | null;
+  lastMarkMin?: number | null;
+  lastMarkMax?: number | null;
   unmarkedCombo?: number;
   pdfBatches?: {
     fileId: number;
@@ -103,6 +105,22 @@ export type WarehouseOrder = {
   vendorName?: string;
   pdfFileId?: number | null;
   missingLocation?: boolean;
+  locations?: string[];
+};
+
+export type UrgentItem = {
+  invoiceNo: string;
+  registeredBy: string;
+  createdAt: string;
+  name: string;
+  phone: string;
+  barcode: string;
+  recipientName: string;
+  orderPhone: string;
+  vendorName: string;
+  status: string;
+  markNo: number | null;
+  urgent: boolean;
 };
 
 export type PrintScope = {
@@ -214,8 +232,13 @@ export function liveStreamUrl() {
   return url.toString();
 }
 
-export function getOrders() {
-  return request<{ orders: WarehouseOrder[] }>('/picking/orders');
+export function getOrders(page?: number, pageSize = 20) {
+  const query = page ? `?page=${page}&pageSize=${pageSize}` : '';
+  return request<{ orders: WarehouseOrder[]; total: number; page: number; pageSize: number }>(`/picking/orders${query}`);
+}
+
+export function getUrgentList() {
+  return request<{ items: UrgentItem[] }>('/picking/urgent');
 }
 
 export function getPrintJobs() {
@@ -283,10 +306,17 @@ export function searchUrgent(payload: { name: string; phone: string; barcode: st
 }
 
 export function registerUrgent(payload: { name: string; phone: string; barcode: string; invoiceNo: string }) {
-  return request<{ ok: boolean; invoiceNo: string }>('/picking/urgent', {
+  return request<{ ok: boolean; invoiceNo: string; items: UrgentItem[] }>('/picking/urgent', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function deleteUrgent(invoiceNo: string) {
+  return request<{ ok: boolean; invoiceNo: string; marked: boolean; items: UrgentItem[] }>(
+    `/picking/urgent/${encodeURIComponent(invoiceNo)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export function completePrintJob(batchId: string) {

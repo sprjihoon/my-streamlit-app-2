@@ -66,8 +66,16 @@ export function PickingBody({
   const doneCount = [...snap.bins, ...snap.totes].filter((d) => d.status === 'done').length;
   const { progress } = snap;
   const pct = (n: number) => (progress.total > 0 ? Math.min(100, (n / progress.total) * 100) : 0);
+  const litBin = snap.bins.some((bin) => bin.status === 'lit');
+  const litTote = snap.totes.some((tote) => tote.status === 'lit');
 
-  let guide = active ? '점등된 빈에 상품을 넣고 터치하세요.' : '상품 바코드를 스캔하세요.';
+  let guide = active
+    ? litBin && litTote
+      ? '점등된 빈 또는 수거함에 상품을 넣고 터치하세요.'
+      : litTote
+        ? '점등된 수거함에 상품을 넣고 터치하세요.'
+        : '점등된 빈에 상품을 넣고 터치하세요.'
+    : '상품 바코드를 스캔하세요.';
   let guideTone = '';
   if (hint) {
     guide = hint;
@@ -86,7 +94,7 @@ export function PickingBody({
         <div className="wp-card" data-testid="product-card">
           <div className="wp-card-left">
             <div className="wp-loc" data-testid="product-location">
-              LOCATION {product?.recommendedLocation}
+              LOCATION {product?.recommendedLocation?.trim() || '로케이션 없음'}
               {product && product.locations.length > 1 && (
                 <>
                   <span className="wp-loc-rec">동선 추천</span>
@@ -283,7 +291,7 @@ export function DoneBody({
         )}
       </div>
       <div className="wp-note">
-        {needTop && '합포장은 카트째 분류·출고 작업으로 넘기고(이지오토 스캔), '}
+        {needTop && '합포장은 카트째 분류·출고 작업으로 넘기고, '}
         {needBottom && '단건 수거함은 역발행 작업으로 넘깁니다.'}
       </div>
       <button

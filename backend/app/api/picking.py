@@ -22,12 +22,14 @@ from backend.app.services.picking.gaps import build_gap_pdf, ensure_gap_tables, 
 from backend.app.services.picking.intake import (
     dashboard,
     find_urgent_candidates,
+    list_urgent,
     parse_order_rows,
     read_order_excel,
     register_urgent,
     rematch_pdf_pages,
     save_excel_orders,
     save_pdf,
+    unregister_urgent,
 )
 from backend.app.services.picking.marking import (
     MAX_CART_BINS,
@@ -1039,7 +1041,12 @@ def picking_dashboard(token: Optional[str] = None, authorization: Optional[str] 
 
 
 @router.get("/orders")
-def list_orders(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+def list_orders(
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+    page: Optional[int] = None,
+    pageSize: int = 20,
+):
     require_user(token, authorization)
     ensure_picking_tables()
     with get_connection() as con:
@@ -1055,7 +1062,8 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                    COUNT(DISTINCT l.sku) AS skus,
                    o.reverse_status,
                    o.vendor_name,
-                   MAX(CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN 1 ELSE 0 END) AS missing_location
+                   MAX(CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN 1 ELSE 0 END) AS missing_location,
+                   GROUP_CONCAT(l.location, ', ') AS locations
             FROM wh_order o
             LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
             GROUP BY o.invoice_no
@@ -1063,28 +1071,39 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
             """
         ).fetchall()
         latest_pdf = latest_pdf_file_ids(con)
+    orders = [
+        {
+            "invoiceNo": row[0],
+            "orderedAt": row[1],
+            "status": row[2],
+            "urgent": bool(row[3]),
+            "recipientName": row[4] or "",
+            "phone": row[5] or "",
+            "orderNo": row[6] or "",
+            "lines": row[7],
+            "qty": row[8] or 0,
+            "hasPdf": bool(row[9]),
+            "markNo": int(row[10]) if row[10] is not None else None,
+            "isSingle": int(row[11] or 0) == 1 and int(row[8] or 0) == 1,
+            "reverseStatus": row[12] or "",
+            "vendorName": row[13] or "",
+            "pdfFileId": latest_pdf.get(row[0]),
+            "missingLocation": bool(row[14]),
+            "locations": list(dict.fromkeys(part.strip() for part in str(row[15] or "").split(",") if part.strip())),
+        }
+        for row in rows
+    ]
+    total = len(orders)
+    if page is None:
+        return {"orders": orders, "total": total, "page": 1, "pageSize": total or pageSize}
+    size = max(1, min(int(pageSize or 20), 100))
+    current = max(1, int(page or 1))
+    start = (current - 1) * size
     return {
-        "orders": [
-            {
-                "invoiceNo": row[0],
-                "orderedAt": row[1],
-                "status": row[2],
-                "urgent": bool(row[3]),
-                "recipientName": row[4] or "",
-                "phone": row[5] or "",
-                "orderNo": row[6] or "",
-                "lines": row[7],
-                "qty": row[8] or 0,
-                "hasPdf": bool(row[9]),
-                "markNo": int(row[10]) if row[10] is not None else None,
-                "isSingle": int(row[11] or 0) == 1 and int(row[8] or 0) == 1,
-                "reverseStatus": row[12] or "",
-                "vendorName": row[13] or "",
-                "pdfFileId": latest_pdf.get(row[0]),
-                "missingLocation": bool(row[14]),
-            }
-            for row in rows
-        ]
+        "orders": orders[start : start + size],
+        "total": total,
+        "page": current,
+        "pageSize": size,
     }
 
 
@@ -1151,6 +1170,14 @@ def search_urgent(
         return {"candidates": find_urgent_candidates(con, req.name, req.phone, req.barcode, req.invoiceNo)}
 
 
+@router.get("/urgent")
+def get_urgent_list(token: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        return {"items": list_urgent(con)}
+
+
 @router.post("/urgent")
 def create_urgent(
     req: UrgentRegisterRequest,
@@ -1167,7 +1194,28 @@ def create_urgent(
             _fail(400, "validation", str(exc))
         bump_live(con, "urgent")
         con.commit()
-    return {"ok": True, "invoiceNo": req.invoiceNo}
+        items = list_urgent(con)
+    return {"ok": True, "invoiceNo": req.invoiceNo, "items": items}
+
+
+@router.delete("/urgent/{invoice_no}")
+def delete_urgent(
+    invoice_no: str,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        try:
+            result = unregister_urgent(con, invoice_no)
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        bump_live(con, "urgent_delete")
+        con.commit()
+        items = list_urgent(con)
+    return {"ok": True, **result, "items": items}
 
 
 @router.get("/print-jobs")

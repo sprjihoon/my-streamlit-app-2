@@ -230,10 +230,15 @@ def mark_summary(con: sqlite3.Connection) -> dict:
     for row in rows:
         if not (int(row[1] or 0) == 1 and int(row[2] or 0) == 1):
             unmarked_combo += 1
+    last_marked = con.execute(
+        "SELECT MIN(mark_no), MAX(mark_no) FROM wh_order WHERE mark_no IS NOT NULL"
+    ).fetchone()
     return {
         "markedOpen": int(marked_open[0] or 0),
         "markMin": int(marked_open[1]) if marked_open[1] is not None else None,
         "markMax": int(marked_open[2]) if marked_open[2] is not None else None,
+        "lastMarkMin": int(last_marked[0]) if last_marked[0] is not None else None,
+        "lastMarkMax": int(last_marked[1]) if last_marked[1] is not None else None,
         "unmarkedCombo": unmarked_combo,
         "markRanges": mark_ranges(
             int(marked_open[1]) if marked_open[1] is not None else None,

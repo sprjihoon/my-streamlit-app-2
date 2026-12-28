@@ -43,10 +43,13 @@ function loadPrefs(): Prefs {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<Prefs> & { invoiceCount?: number };
-      const markStart = parsed.markStart ?? 1;
-      const markEnd = parsed.markEnd ?? parsed.invoiceCount ?? MOCK_CART_DEFAULT_BINS;
-      return { ...DEFAULTS, ...parsed, markStart, markEnd };
+      const parsed = JSON.parse(raw) as Partial<Prefs>;
+      return {
+        ...DEFAULTS,
+        singleToteCount: parsed.singleToteCount ?? DEFAULTS.singleToteCount,
+        singleToteCapacity: parsed.singleToteCapacity ?? DEFAULTS.singleToteCapacity,
+        binCapacity: parsed.binCapacity ?? null,
+      };
     }
   } catch {
     /* 기본값 사용 */
@@ -81,10 +84,20 @@ function Stepper({
       <button type="button" className="wp-step-btn" aria-label="감소" data-testid={`${testId}-dec`} onClick={() => onChange(clamp(value - step))}>
         −
       </button>
-      <div className="wp-step-val" data-testid={testId}>
-        {value}
-        {unit}
-      </div>
+      <input
+        className="wp-step-val"
+        data-testid={testId}
+        type="number"
+        inputMode="numeric"
+        value={value}
+        min={min}
+        max={max}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          if (Number.isFinite(next)) onChange(clamp(next));
+        }}
+      />
+      {unit ? <span>{unit}</span> : null}
       <button type="button" className="wp-step-btn" aria-label="증가" data-testid={`${testId}-inc`} onClick={() => onChange(clamp(value + step))}>
         +
       </button>
@@ -372,6 +385,9 @@ export function StartPanel({
             </div>
             {prefs.workKind !== 'all' && (
               <div className="wp-note">다른 업체·차수 번호는 건너뛰고, 빈 번호는 마킹 번호에 맞춥니다.</div>
+            )}
+            {options.markMin == null && (
+              <div className="wp-note is-warn">남은 합포장 마킹이 없습니다. 단건만 작업하거나 PC에서 합포장 송장을 먼저 인쇄하세요.</div>
             )}
           </div>
         )}

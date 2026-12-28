@@ -158,6 +158,45 @@ def test_excel_pdf_urgent_feed_tablet_batch(isolated_runtime, tmp_path):
     assert assigned == 2
 
 
+def test_urgent_list_delete_and_order_paging(isolated_runtime, tmp_path):
+    db_path = tmp_path / "billing.db"
+    token = _seed_user(db_path)
+    client = TestClient(app)
+
+    excel = client.post(
+        f"/picking/orders/excel?token={token}",
+        files={"file": ("orders.xlsx", _excel_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert excel.status_code == 200, excel.text
+
+    urgent = client.post(
+        f"/picking/urgent?token={token}",
+        json={"name": "김긴급", "phone": "01011112222", "barcode": "880111", "invoiceNo": "689012345678"},
+    )
+    assert urgent.status_code == 200, urgent.text
+    listed = client.get(f"/picking/urgent?token={token}")
+    assert listed.status_code == 200
+    assert [item["invoiceNo"] for item in listed.json()["items"]] == ["689012345678"]
+
+    page1 = client.get(f"/picking/orders?token={token}&page=1&pageSize=1")
+    assert page1.status_code == 200
+    body = page1.json()
+    assert body["total"] == 2
+    assert body["page"] == 1
+    assert body["pageSize"] == 1
+    assert len(body["orders"]) == 1
+    combo = next(item for item in client.get(f"/picking/orders?token={token}").json()["orders"] if item["invoiceNo"] == "689012345678")
+    assert combo["locations"] == ["3A-1-5-1", "3A-1-5-2"]
+
+    deleted = client.delete(f"/picking/urgent/689012345678?token={token}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["items"] == []
+    dashboard = client.get(f"/picking/dashboard?token={token}")
+    assert dashboard.json()["urgentOrders"] == 0
+    missing = client.delete(f"/picking/urgent/689012345678?token={token}")
+    assert missing.status_code == 400
+
+
 def test_easyadmin_html_excel_uses_recipient_and_registered_mail():
     html = """<meta http-equiv='Content-Type' content='text/html; charset=utf-8'>
     <html><body><table>

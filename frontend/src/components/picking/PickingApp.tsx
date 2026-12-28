@@ -127,7 +127,7 @@ function PickingReady({ adapter }: { adapter: PickingAdapter }) {
               </span>
               {snapshot.next ? (
                 <span className="wp-next" data-testid="next-preview">
-                  다음 ▸ <b>{snapshot.next.name}</b> · {snapshot.next.location}
+                  다음 ▸ <b>{snapshot.next.name}</b> · {snapshot.next.location?.trim() || '로케이션 없음'}
                 </span>
               ) : (
                 <span className="wp-next" data-testid="next-preview">

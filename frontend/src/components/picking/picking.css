@@ -747,9 +747,23 @@
 }
 .wp-stepper .wp-step-val {
   min-width: 70px;
+  width: 88px;
   text-align: center;
   font-size: 24px;
   font-weight: 700;
+  background: transparent;
+  color: inherit;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  height: 46px;
+}
+.wp-stepper input.wp-step-val {
+  appearance: textfield;
+}
+.wp-stepper input.wp-step-val::-webkit-outer-spin-button,
+.wp-stepper input.wp-step-val::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
 }
 .wp-stepper .wp-chip {
   height: 46px;

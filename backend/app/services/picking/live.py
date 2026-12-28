@@ -21,6 +21,7 @@ KIND_LABELS = {
     "excel": "주문 엑셀 저장",
     "pdf": "송장 PDF 저장",
     "urgent": "긴급 등록",
+    "urgent_delete": "긴급 해제",
     "mark": "합포장 마킹",
     "print": "합포장 송장 인쇄",
     "start": "태블릿 피킹 시작",

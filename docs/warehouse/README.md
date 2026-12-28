@@ -13,11 +13,11 @@
 
 ```
 PC 출고 준비
-  주문 엑셀 저장 · 송장 PDF 저장 · 긴급 등록
+  주문 엑셀 저장 · 송장 PDF 저장 · 긴급 등록·삭제
   서버가 단건을 빼고 합포장만 로케이션 동선 순으로 마킹
   상품 로케이션이 하나라도 비어 있으면 그 송장 전체를 마킹 번호 뒤로 민다
   엑셀에만 있거나 PDF에만 있거나 로케이션이 빈 송장은 확인 필요로 남기고, 클릭 후 제품 바코드로 처리한다
-  프린터 인쇄: PDF 차수 또는 업체명으로 합포장을 마킹 번호 순으로 한 번에 출력
+  프린터 인쇄: 전체, 마킹 번호, PDF 차수, 업체명으로 합포장을 마킹 번호 순으로 출력
 
 태블릿 피킹
   작업자가 PDF 차수 또는 업체명을 고르고, 출력된 시작번호·끝번호 입력
@@ -47,7 +47,9 @@ PC 출력은 전체, 마킹 번호 구간, PDF 차수, 업체명 중 하나로 �
 
 ## 송장 출력
 
-- 합포장: PC **프린터 인쇄**. 전체, 송장 PDF 업로드 차수, 업체명 중 하나로 고른 합포장을 마킹 번호 순으로 출력한다. 인쇄가 마킹을 함께 한다.
+- 합포장: PC **프린터 인쇄**. **인쇄할 합포장**에서 전체, 마킹 번호, 송장 PDF 차수, 업체명 중 하나로 고른 합포장을 마킹 번호 순으로 출력한다. 단건은 여기서 뽑지 않는다. PDF 차수는 송장 PDF 업로드 묶음이고, 마킹 번호와는 다르다. 인쇄가 마킹을 함께 한다. 마킹 전에 마킹 번호를 고르면 인쇄 때 먼저 마킹한다.
+- 긴급 등록은 송장번호로 바로 추가하고, 등록된 목록에서 삭제한다. 마킹 전에 등록하면 앞 번호를 받는다. 이미 마킹된 뒤 해제하면 번호는 합포장 마킹을 다시 해야 바뀐다.
+- 저장된 주문은 10건씩 페이지로 보고, 로케이션 칸에 실제 위치와 빈 칸을 표시한다.
 - PDF가 없는 합포장은 마킹·인쇄에서 빠지고, 출고 준비 화면의 **PDF 없는 합포장** 목록에 남는다. PDF를 다시 저장하면 다음 인쇄 때 포함된다.
 - 이지어드민 **확장주문검색** `.xls`는 HTML 표로 읽는다. 수령자는 `수령자이름`, 연락처는 `수령자휴대폰`을 쓴다.
 - Globox 송장 PDF는 `등기번호`로 주문과 연결한다. 전화번호는 송장번호로 쓰지 않는다.
@@ -92,7 +94,7 @@ desktop\reverse_issue\build.bat
 | 위치 | 역할 |
 |---|---|
 | `backend/app/api/picking.py` | 피킹·마킹·인쇄·역발행 API |
-| `backend/app/services/picking/intake.py` | 엑셀·PDF 저장, 긴급 등록 |
+| `backend/app/services/picking/intake.py` | 엑셀·PDF 저장, 긴급 등록·해제 |
 | `backend/app/services/picking/marking.py` | 합포장 마킹, 시작·끝 번호 구간 |
 | `backend/app/services/picking/print_job.py` | 합포장 인쇄 PDF |
 | `backend/app/services/picking/reverse_issue.py` | 단건 매칭·완료 |
@@ -112,8 +114,12 @@ desktop\reverse_issue\build.bat
 
 | 메서드 | 경로 | 동작 |
 |---|---|---|
+| `GET` | `/picking/orders` | 저장된 주문. `page`, `pageSize`로 나눈다 |
 | `POST` | `/picking/orders/excel` | 주문 엑셀 저장 |
 | `POST` | `/picking/orders/pdf` | 송장 PDF 저장·페이지 연결 |
+| `GET` | `/picking/urgent` | 등록된 긴급 송장 목록 |
+| `POST` | `/picking/urgent` | 긴급 등록 |
+| `DELETE` | `/picking/urgent/{invoice}` | 긴급 해제 |
 | `POST` | `/picking/marks/assign` | 합포장 마킹 |
 | `POST` | `/picking/marks/print` | 합포장 인쇄 구간 확정 |
 | `GET` | `/picking/marks/pdf` | 합포장 인쇄 PDF |

@@ -409,6 +409,80 @@ def apply_urgent_flags(con: sqlite3.Connection) -> None:
     con.execute("UPDATE wh_order SET urgent = 1 WHERE invoice_no IN (SELECT invoice_no FROM wh_urgent)")
 
 
+def list_urgent(con: sqlite3.Connection) -> list[dict]:
+    rows = con.execute(
+        """
+        SELECT u.invoice_no, u.registered_by, u.created_at, u.name, u.phone, u.barcode,
+               o.recipient_name, o.phone, o.vendor_name, o.status, o.mark_no, o.urgent
+        FROM wh_urgent u
+        LEFT JOIN wh_order o ON o.invoice_no = u.invoice_no
+        ORDER BY u.created_at DESC, u.invoice_no
+        """
+    ).fetchall()
+    items = [
+        {
+            "invoiceNo": row[0],
+            "registeredBy": row[1] or "",
+            "createdAt": row[2] or "",
+            "name": row[3] or "",
+            "phone": row[4] or "",
+            "barcode": row[5] or "",
+            "recipientName": row[6] or "",
+            "orderPhone": row[7] or "",
+            "vendorName": row[8] or "",
+            "status": row[9] or "",
+            "markNo": int(row[10]) if row[10] is not None else None,
+            "urgent": bool(row[11]),
+        }
+        for row in rows
+    ]
+    known = {item["invoiceNo"] for item in items}
+    extras = con.execute(
+        """
+        SELECT invoice_no, recipient_name, phone, vendor_name, status, mark_no
+        FROM wh_order
+        WHERE urgent = 1 AND invoice_no NOT IN (SELECT invoice_no FROM wh_urgent)
+        ORDER BY invoice_no
+        """
+    ).fetchall()
+    for row in extras:
+        if row[0] in known:
+            continue
+        items.append(
+            {
+                "invoiceNo": row[0],
+                "registeredBy": "",
+                "createdAt": "",
+                "name": "",
+                "phone": "",
+                "barcode": "",
+                "recipientName": row[1] or "",
+                "orderPhone": row[2] or "",
+                "vendorName": row[3] or "",
+                "status": row[4] or "",
+                "markNo": int(row[5]) if row[5] is not None else None,
+                "urgent": True,
+            }
+        )
+    return items
+
+
+def unregister_urgent(con: sqlite3.Connection, invoice_no: str) -> dict:
+    invoice = normalize_invoice(invoice_no)
+    row = con.execute("SELECT invoice_no, status, mark_no, urgent FROM wh_order WHERE invoice_no = ?", (invoice,)).fetchone()
+    urgent_row = con.execute("SELECT invoice_no FROM wh_urgent WHERE invoice_no = ?", (invoice,)).fetchone()
+    if not urgent_row and not (row and row[3]):
+        raise ValueError("긴급 등록된 송장을 찾지 못했습니다.")
+    con.execute("DELETE FROM wh_urgent WHERE invoice_no = ?", (invoice,))
+    if row:
+        con.execute("UPDATE wh_order SET urgent = 0 WHERE invoice_no = ?", (invoice,))
+    return {
+        "invoiceNo": invoice,
+        "marked": bool(row and row[2] is not None),
+        "status": row[1] if row else "",
+    }
+
+
 def dashboard(con: sqlite3.Connection) -> dict:
     open_orders = con.execute("SELECT COUNT(*) FROM wh_order WHERE status = 'open'").fetchone()[0]
     urgent = con.execute("SELECT COUNT(*) FROM wh_order WHERE status = 'open' AND urgent = 1").fetchone()[0]
