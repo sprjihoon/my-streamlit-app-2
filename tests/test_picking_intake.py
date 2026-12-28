@@ -9,6 +9,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
+from backend.app.services.picking.intake import invoice_from_label_text, parse_order_rows, read_order_excel
 from tests.test_picking import _seed_user
 
 
@@ -155,3 +156,40 @@ def test_excel_pdf_urgent_feed_tablet_batch(isolated_runtime, tmp_path):
     with sqlite3.connect(db_path) as con:
         assigned = con.execute("SELECT COUNT(*) FROM wh_order WHERE status = 'assigned'").fetchone()[0]
     assert assigned == 2
+
+
+def test_easyadmin_html_excel_uses_recipient_and_registered_mail():
+    html = """<meta http-equiv='Content-Type' content='text/html; charset=utf-8'>
+    <html><body><table>
+    <tr><th>판매처</th><th>주문번호</th><th>상품코드</th><th>바코드</th><th>상품명</th><th>주문수량</th><th>상품수량</th><th>송장번호</th><th>수령자우편번호</th><th>주문자휴대폰</th><th>수령자이름</th><th>수령자휴대폰</th><th>로케이션</th></tr>
+    <tr><td>노타겟노플랜</td><td>20260129-0000036</td><td>136124</td><td>ON56136124</td><td>BAG</td><td>1</td><td>2</td><td>6091489916351</td><td>18338</td><td>010-0000-0000</td><td>이솔비</td><td>010-6210-9174</td><td>3J-2-4-3</td></tr>
+    </table></body></html>"""
+    frame = read_order_excel(html.encode("utf-8"), "orders.xls")
+    rows, errors = parse_order_rows(frame)
+    assert errors == []
+    assert rows[0]["invoice_no"] == "6091489916351"
+    assert rows[0]["recipient_name"] == "이솔비"
+    assert rows[0]["phone"] == "01062109174"
+    assert rows[0]["vendor_name"] == "노타겟노플랜"
+    assert rows[0]["qty"] == 2
+    assert rows[0]["location"] == "3J-2-4-3"
+
+
+def test_invoice_with_blank_location_is_saved_and_warned():
+    frame = read_order_excel(
+        (
+            "송장번호,바코드,상품명,수량,로케이션\n"
+            "6091489921283,ON56131069,티셔츠,1,3J-2-4-1\n"
+            "6091489921283,ON56S131143,패치,1,\n"
+        ).encode("utf-8"),
+        "orders.csv",
+    )
+    rows, errors = parse_order_rows(frame)
+    assert len(rows) == 2
+    assert rows[1]["location"] == ""
+    assert any("로케이션이 비어 있습니다" in item for item in errors)
+
+
+def test_globox_label_uses_registered_number_not_phone():
+    text = "주문인: 김혜란\n01047658108\n등기번호: 60914-8992-1234\n01047658108"
+    assert invoice_from_label_text(text) == "6091489921234"

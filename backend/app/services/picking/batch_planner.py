@@ -32,10 +32,11 @@ class PlannedInvoice:
     location: str
     lines: list[OrderLine] = field(default_factory=list)
     mark_no: int | None = None
+    missing_location: bool = False
 
     @property
     def stops(self) -> set[str]:
-        return {stop_key(line.location) for line in self.lines}
+        return {stop_key(line.location) for line in self.lines if (line.location or "").strip()}
 
 
 def is_single_invoice(lines: list[OrderLine]) -> bool:
@@ -46,7 +47,14 @@ def is_single_invoice(lines: list[OrderLine]) -> bool:
 
 
 def _invoice_location(lines: list[OrderLine]) -> str:
-    return sorted((line.location for line in lines), key=location_sort_key)[0]
+    located = [line.location for line in lines if (line.location or "").strip()]
+    if not located:
+        return ""
+    return sorted(located, key=location_sort_key)[0]
+
+
+def _missing_location(lines: list[OrderLine]) -> bool:
+    return any(not (line.location or "").strip() for line in lines)
 
 
 def group_invoices(lines: list[OrderLine]) -> list[PlannedInvoice]:
@@ -63,6 +71,7 @@ def group_invoices(lines: list[OrderLine]) -> list[PlannedInvoice]:
                 location=_invoice_location(items),
                 lines=items,
                 mark_no=next((item.mark_no for item in items if item.mark_no is not None), None),
+                missing_location=_missing_location(items),
             )
         )
     return invoices
@@ -97,13 +106,19 @@ def select_invoices(invoices: list[PlannedInvoice], count: int, window_factor: i
 
 
 def assign_bin_numbers(selected: list[PlannedInvoice]) -> list[tuple[int, PlannedInvoice]]:
-    urgent = sorted([inv for inv in selected if inv.urgent], key=lambda inv: (inv.ordered_at, inv.invoice_no))
+    located = [inv for inv in selected if not inv.missing_location]
+    deferred = [inv for inv in selected if inv.missing_location]
+    urgent = sorted([inv for inv in located if inv.urgent], key=lambda inv: (inv.ordered_at, inv.invoice_no))
     rest = sorted(
-        [inv for inv in selected if not inv.urgent],
+        [inv for inv in located if not inv.urgent],
         key=lambda inv: (location_sort_key(inv.location), inv.ordered_at, inv.invoice_no),
     )
+    later = sorted(
+        deferred,
+        key=lambda inv: (0 if inv.urgent else 1, location_sort_key(inv.location), inv.ordered_at, inv.invoice_no),
+    )
     numbered = []
-    for index, inv in enumerate(urgent + rest, start=1):
+    for index, inv in enumerate(urgent + rest + later, start=1):
         numbered.append((index, inv))
     return numbered
 

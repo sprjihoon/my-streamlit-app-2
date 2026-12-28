@@ -135,6 +135,7 @@ export default function WarehouseLivePage() {
         <Stat label="수거된 단건" value={outbound?.singlePicked ?? '-'} />
         <Stat label="역발행 대기" value={reverse?.pendingCount ?? '-'} />
         <Stat label="역발행 완료" value={reverse?.issuedCount ?? '-'} />
+        <Stat label="확인 필요" value={outbound?.gaps?.openCount ?? '-'} />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 16 }}>

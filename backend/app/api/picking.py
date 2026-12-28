@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.app.services.picking.batch_planner import OrderLine, plan_batch, plan_batch_by_marks
+from backend.app.services.picking.gaps import build_gap_pdf, ensure_gap_tables, list_gaps, scan_gap
 from backend.app.services.picking.intake import (
     dashboard,
     find_urgent_candidates,
@@ -121,6 +122,14 @@ class HoldBody(VersionedRequest):
 
 class HandoffBody(VersionedRequest):
     part: str
+
+
+class GapScanRequest(BaseModel):
+    kind: str
+    invoiceNo: str
+    barcode: str
+    fileId: Optional[int] = None
+    pageIndex: Optional[int] = None
 
 
 class UrgentSearchRequest(BaseModel):
@@ -227,6 +236,7 @@ def ensure_picking_tables() -> None:
         _add_column(con, "wh_order", "reverse_claimed_at", "TEXT")
         _add_column(con, "wh_order", "reverse_issued_at", "TEXT")
         ensure_live_tables(con)
+        ensure_gap_tables(con)
         con.commit()
 
 
@@ -1024,6 +1034,7 @@ def picking_dashboard(token: Optional[str] = None, authorization: Optional[str] 
         data = dashboard(con)
         data.update(mark_summary(con))
         data.update(print_scope_options(con))
+        data["gaps"] = list_gaps(con)
         return data
 
 
@@ -1043,7 +1054,8 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                    o.mark_no,
                    COUNT(DISTINCT l.sku) AS skus,
                    o.reverse_status,
-                   o.vendor_name
+                   o.vendor_name,
+                   MAX(CASE WHEN TRIM(COALESCE(l.location, '')) = '' THEN 1 ELSE 0 END) AS missing_location
             FROM wh_order o
             LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
             GROUP BY o.invoice_no
@@ -1069,6 +1081,7 @@ def list_orders(token: Optional[str] = None, authorization: Optional[str] = Head
                 "reverseStatus": row[12] or "",
                 "vendorName": row[13] or "",
                 "pdfFileId": latest_pdf.get(row[0]),
+                "missingLocation": bool(row[14]),
             }
             for row in rows
         ]
@@ -1096,7 +1109,7 @@ async def upload_order_excel(
         result = save_excel_orders(con, rows, filename, user["nickname"] or user["username"])
         bump_live(con, "excel")
         con.commit()
-    result["warnings"] = errors[:10]
+    result["warnings"] = errors
     return result
 
 
@@ -1487,3 +1500,48 @@ def reverse_reprint(
         bump_live(con, "reverse_reprint", f"단건 송장 재출력 {invoice_no}")
         con.commit()
         return payload
+
+
+@router.post("/gaps/scan")
+def gap_scan(
+    req: GapScanRequest,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        try:
+            payload = scan_gap(
+                con,
+                kind=req.kind,
+                invoice_no=req.invoiceNo,
+                barcode=req.barcode,
+                worker=user["nickname"] or user["username"],
+                file_id=req.fileId,
+                page_index=req.pageIndex,
+            )
+        except ValueError as exc:
+            con.rollback()
+            _fail(400, "validation", str(exc))
+        bump_live(con, "gap_scan", f"불일치 송장 스캔 {payload.get('invoiceNo')}")
+        con.commit()
+        return payload
+
+
+@router.get("/gaps/pdf")
+def gap_pdf(
+    fileId: int,
+    pageIndex: int,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    require_user(token, authorization)
+    ensure_picking_tables()
+    with get_connection() as con:
+        try:
+            path = build_gap_pdf(con, fileId, pageIndex)
+        except ValueError as exc:
+            _fail(400, "validation", str(exc))
+        con.commit()
+    return FileResponse(path, media_type="application/pdf", filename=f"gap-{fileId}-{pageIndex}.pdf")

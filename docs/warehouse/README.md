@@ -15,6 +15,8 @@
 PC 출고 준비
   주문 엑셀 저장 · 송장 PDF 저장 · 긴급 등록
   서버가 단건을 빼고 합포장만 로케이션 동선 순으로 마킹
+  로케이션이 빈 송장은 저장하고 출력 순서를 뒤로 민다
+  엑셀에만 있거나 PDF에만 있거나 로케이션이 빈 송장은 확인 필요로 남기고, 클릭 후 제품 바코드로 처리한다
   프린터 인쇄: PDF 차수 또는 업체명으로 합포장을 마킹 번호 순으로 한 번에 출력
 
 태블릿 피킹
@@ -46,6 +48,10 @@ PC 출력은 시작·끝 번호를 받지 않는다. 선택한 차수나 업체�
 
 - 합포장: PC **프린터 인쇄**. 전체, 송장 PDF 업로드 차수, 업체명 중 하나로 고른 합포장을 마킹 번호 순으로 출력한다. 인쇄가 마킹을 함께 한다.
 - PDF가 없는 합포장은 마킹·인쇄에서 빠지고, 출고 준비 화면의 **PDF 없는 합포장** 목록에 남는다. PDF를 다시 저장하면 다음 인쇄 때 포함된다.
+- 이지어드민 **확장주문검색** `.xls`는 HTML 표로 읽는다. 수령자는 `수령자이름`, 연락처는 `수령자휴대폰`을 쓴다.
+- Globox 송장 PDF는 `등기번호`로 주문과 연결한다. 전화번호는 송장번호로 쓰지 않는다.
+- 로케이션이 빈 행도 저장한다. 해당 송장은 로케이션이 있는 송장 다음에 마킹·출력하고, 단건 역발행 대기열에서도 뒤로 민다.
+- 엑셀에만 있는 송장, PDF에만 있는 송장, 로케이션이 빈 송장은 출고 준비의 **확인 필요** 목록에 남긴다. 행을 클릭하고 제품 바코드를 스캔하면 기록한다. PDF가 있으면 그 쪽을 출력하고, 엑셀에만 있으면 기록만 한다. 로케이션이 빈 송장은 빈 로케이션 상품 바코드만 받는다.
 - 태블릿은 PC에서 출력한 송장을 빈에 꽂은 뒤 피킹을 시작한다.
 - 합포장 피킹이 끝나면 해당 송장 상태는 `picked`가 되고, 진행 현황의 피킹 중 합포장에서 빠진다.
 - 끝나지 않은 배치를 닫으면 그 송장은 다시 `open`으로 돌아간다.
@@ -89,6 +95,7 @@ desktop\reverse_issue\build.bat
 | `backend/app/services/picking/marking.py` | 합포장 마킹, 시작·끝 번호 구간 |
 | `backend/app/services/picking/print_job.py` | 합포장 인쇄 PDF |
 | `backend/app/services/picking/reverse_issue.py` | 단건 매칭·완료 |
+| `backend/app/services/picking/gaps.py` | 엑셀·PDF 불일치와 빈 로케이션 기록·스캔 |
 | `backend/app/services/picking/batch_planner.py` | 배치 구성, 단건 판별 |
 | `frontend/src/app/warehouse/page.tsx` | PC 출고 준비 |
 | `frontend/src/app/warehouse/live/page.tsx` | PC 진행 현황 |
@@ -119,13 +126,15 @@ desktop\reverse_issue\build.bat
 | `POST` | `/picking/reverse/{invoice}/complete` | 역발행 완료 |
 | `POST` | `/picking/reverse/{invoice}/release` | 실패 시 잡은 송장 해제 |
 | `POST` | `/picking/reverse/{invoice}/reprint` | 재출력 대상 확인 |
+| `POST` | `/picking/gaps/scan` | 확인 필요 송장 바코드 스캔 |
+| `GET` | `/picking/gaps/pdf` | 확인 필요 송장 PDF 한 쪽 |
 
 ## 로컬 확인
 
 운영 DB에 쓰지 않는다. 테스트는 `tests/conftest.py`의 임시 DB만 사용한다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py tests/test_picking_workers.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py tests/test_picking_workers.py tests/test_picking_status.py tests/test_picking_gaps.py tests/test_picking_sample_cases.py -q
 ```
 
 ```bash

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from datetime import datetime
 
+from backend.app.services.picking.gaps import list_gaps
 from backend.app.services.picking.intake import dashboard
 from backend.app.services.picking.marking import mark_summary
 from backend.app.services.picking.reverse_issue import list_reverse_queue
@@ -35,6 +36,7 @@ KIND_LABELS = {
     "reverse_complete": "단건 역발행 완료",
     "reverse_release": "단건 역발행 해제",
     "reverse_reprint": "단건 송장 재출력",
+    "gap_scan": "불일치 송장 스캔",
 }
 
 
@@ -236,6 +238,7 @@ def live_snapshot(con: sqlite3.Connection) -> dict:
     ensure_live_tables(con)
     revision = current_revision(con)
     dash = dashboard(con)
+    dash["gaps"] = list_gaps(con)
     marks = mark_summary(con)
     counts = _order_counts(con)
     reverse = list_reverse_queue(con)

@@ -82,7 +82,12 @@ def list_reverse_queue(con: sqlite3.Connection) -> dict:
         """
         SELECT o.invoice_no
         FROM wh_order o
-        ORDER BY o.urgent DESC, o.ordered_at, o.invoice_no
+        ORDER BY o.urgent DESC,
+                 CASE WHEN EXISTS (
+                   SELECT 1 FROM wh_order_line l
+                   WHERE l.invoice_no = o.invoice_no AND TRIM(COALESCE(l.location, '')) = ''
+                 ) THEN 1 ELSE 0 END,
+                 o.ordered_at, o.invoice_no
         """
     ).fetchall()
     pending = []
@@ -110,16 +115,20 @@ def _candidates(con: sqlite3.Connection, barcode: str) -> list[dict]:
     code = barcode.strip().upper()
     rows = con.execute(
         """
-        SELECT DISTINCT o.invoice_no, o.urgent, o.ordered_at, o.status, o.reverse_status
+        SELECT DISTINCT o.invoice_no, o.urgent, o.ordered_at, o.status, o.reverse_status,
+               CASE WHEN EXISTS (
+                 SELECT 1 FROM wh_order_line x
+                 WHERE x.invoice_no = o.invoice_no AND TRIM(COALESCE(x.location, '')) = ''
+               ) THEN 1 ELSE 0 END AS missing_location
         FROM wh_order o
         JOIN wh_order_line l ON l.invoice_no = o.invoice_no
         WHERE UPPER(l.barcode) = ?
-        ORDER BY o.urgent DESC, o.ordered_at, o.invoice_no
+        ORDER BY o.urgent DESC, missing_location, o.ordered_at, o.invoice_no
         """,
         (code,),
     ).fetchall()
     hits = []
-    for invoice_no, urgent, ordered_at, status, reverse_status in rows:
+    for invoice_no, urgent, ordered_at, status, reverse_status, missing_location in rows:
         if not is_single_order(con, invoice_no):
             continue
         if reverse_status == "issued" or status == "issued":
@@ -135,9 +144,17 @@ def _candidates(con: sqlite3.Connection, barcode: str) -> list[dict]:
                 "invoiceNo": invoice_no,
                 "urgent": bool(urgent),
                 "orderedAt": ordered_at,
+                "missingLocation": bool(missing_location),
             }
         )
-    hits.sort(key=lambda item: (0 if item["urgent"] else 1, item["orderedAt"] or "", item["invoiceNo"]))
+    hits.sort(
+        key=lambda item: (
+            0 if item["urgent"] else 1,
+            1 if item.get("missingLocation") else 0,
+            item["orderedAt"] or "",
+            item["invoiceNo"],
+        )
+    )
     return hits
 
 

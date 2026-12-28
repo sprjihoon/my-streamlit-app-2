@@ -57,9 +57,12 @@ def stop_key(raw: str) -> str:
 
 
 def location_sort_key(raw: str) -> tuple:
-    parsed = parse_location(raw)
+    text = (raw or "").strip()
+    if not text:
+        return (2, "", 0, "", 0, 0, 0)
+    parsed = parse_location(text)
     if not parsed:
-        return (1, raw, 0, "", 0, 0, 0)
+        return (1, text, 0, "", 0, 0, 0)
     return (0, "", parsed.floor or 0, parsed.aisle, parsed.rack, parsed.level, parsed.cell)
 
 

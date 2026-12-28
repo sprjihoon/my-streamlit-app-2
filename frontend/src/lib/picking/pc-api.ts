@@ -31,6 +31,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export type WarehouseGapItem = {
+  kind: 'excel_only' | 'pdf_only' | 'missing_location';
+  invoiceNo: string;
+  recipientName?: string;
+  vendorName?: string;
+  isSingle?: boolean;
+  barcodes?: string[];
+  emptyBarcodes?: string[];
+  missingLocation?: boolean;
+  hasPdf?: boolean;
+  fileId?: number;
+  pageIndex?: number;
+  filename?: string;
+  status: 'open' | 'scanned';
+  scannedBarcode?: string;
+  scannedAt?: string;
+};
+
+export type WarehouseGaps = {
+  excelOnly: WarehouseGapItem[];
+  pdfOnly: WarehouseGapItem[];
+  missingLocation: WarehouseGapItem[];
+  excelOnlyOpen: number;
+  pdfOnlyOpen: number;
+  missingLocationOpen: number;
+  openCount: number;
+};
+
 export type WarehouseDashboard = {
   openOrders: number;
   urgentOrders: number;
@@ -45,6 +73,7 @@ export type WarehouseDashboard = {
   pdfBatches?: { fileId: number; seq: number; filename: string; pageCount: number; createdAt: string; comboCount: number }[];
   vendors?: { name: string; comboCount: number }[];
   comboOpen?: number;
+  gaps?: WarehouseGaps;
 };
 
 export type WarehouseOrder = {
@@ -62,6 +91,7 @@ export type WarehouseOrder = {
   isSingle: boolean;
   vendorName?: string;
   pdfFileId?: number | null;
+  missingLocation?: boolean;
 };
 
 export type PrintScope = {
@@ -131,6 +161,7 @@ export type WarehouseLive = {
     openOrders: number;
     urgentOrders: number;
     missingPdf: number;
+    gaps?: WarehouseGaps;
     markedOpen?: number;
     unmarkedCombo?: number;
     comboOpen: number;
@@ -194,6 +225,41 @@ export async function uploadPdf(file: File) {
     '/picking/orders/pdf',
     { method: 'POST', body },
   );
+}
+
+export function scanGap(payload: {
+  kind: WarehouseGapItem['kind'];
+  invoiceNo: string;
+  barcode: string;
+  fileId?: number;
+  pageIndex?: number;
+}) {
+  return request<{
+    ok: boolean;
+    kind: string;
+    invoiceNo: string;
+    barcode: string;
+    printed: boolean;
+    fileId?: number;
+    pageIndex?: number;
+    message: string;
+  }>('/picking/gaps/scan', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchGapPdfBlob(fileId: number, pageIndex: number) {
+  const auth = token();
+  const url = new URL(`${API_BASE}/picking/gaps/pdf`);
+  url.searchParams.set('fileId', String(fileId));
+  url.searchParams.set('pageIndex', String(pageIndex));
+  if (auth) url.searchParams.set('token', auth);
+  const headers = new Headers();
+  if (auth) headers.set('Authorization', `Bearer ${auth}`);
+  const response = await fetch(url.toString(), { headers });
+  if (!response.ok) throw new Error(await parseError(response));
+  return response.blob();
 }
 
 export function searchUrgent(payload: { name: string; phone: string; barcode: string; invoiceNo: string }) {

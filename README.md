@@ -496,9 +496,11 @@ python -m pytest tests/test_leave_immediate.py -q
 - PC `/warehouse/live`에서 출고·피킹·역발행 진행을 한눈에 본다. 태블릿 스캔·터치와 PC 역발행이 있을 때 바로 갱신된다.
 - 피킹 작업자 계정은 `pick1`, `pick2`이고 비밀번호는 `1234`이다. 직원관리 등록 없이 로그인하면 창고 화면만 쓴다.
 - 단건은 Windows PC 역발행 프로그램이 상품 스캔 후 저장된 PDF를 출력하고 이지오토에 송장번호·바코드를 넣는다. 기본 서버는 운영 백엔드다.
+- 이지어드민 확장주문검색 HTML 엑셀과 Globox 등기번호 송장을 저장한다. 로케이션이 빈 송장은 출력 순서를 뒤로 민다.
+- 엑셀에만 있거나 PDF에만 있거나 로케이션이 빈 송장은 출고 준비에서 알리고, 클릭 후 제품 바코드 스캔으로 처리한다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py tests/test_picking_workers.py tests/test_picking_status.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py tests/test_picking_workers.py tests/test_picking_status.py tests/test_picking_gaps.py tests/test_picking_sample_cases.py -q
 ```
 
 ---
@@ -567,6 +569,11 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 ## 변경 이력
 
 ### 2026-12-28
+- **feat(warehouse): 샘플 엑셀·PDF와 확인 필요 송장 처리**
+  - 이지어드민 HTML 엑셀과 Globox `등기번호` 송장을 저장한다
+  - 로케이션이 빈 송장은 저장하고 출력·역발행 순서를 뒤로 민다
+  - 엑셀에만 있거나 PDF에만 있거나 로케이션이 빈 송장은 알림에 남기고, 제품 바코드 스캔으로 기록한다. PDF가 있으면 해당 송장을 출력한다
+  - 검증: `tests/test_picking_gaps.py`, `tests/test_picking_sample_cases.py`, `tests/test_picking_intake.py`
 - **feat(warehouse): 태블릿 시작 구간과 합포장 상태**
   - 태블릿은 남은 마킹 구간을 시작·끝 번호로 채운다. 업체·차수가 섞인 번호는 건너뛰고 빈칸으로 둔다
   - PDF 없는 합포장은 출고 준비 목록에 남고, 피킹이 끝나면 합포장은 `picked`가 된다

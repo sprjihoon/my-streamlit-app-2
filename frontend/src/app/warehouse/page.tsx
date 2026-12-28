@@ -6,18 +6,21 @@ import { Card } from '@/components/Card';
 import { Alert } from '@/components/Alert';
 import {
   assignMarks,
+  fetchGapPdfBlob,
   fetchMarkPdfBlob,
   getDashboard,
   getOrders,
   printMarkedInvoices,
   printPdfBlob,
   registerUrgent,
+  scanGap,
   searchUrgent,
   uploadExcel,
   uploadPdf,
   type PrintScope,
   type UrgentCandidate,
   type WarehouseDashboard,
+  type WarehouseGapItem,
   type WarehouseOrder,
 } from '@/lib/picking/pc-api';
 
@@ -31,6 +34,8 @@ export default function WarehouseDeskPage() {
   const [printKind, setPrintKind] = useState<'all' | 'pdf' | 'vendor'>('all');
   const [pdfFileId, setPdfFileId] = useState<number | ''>('');
   const [vendorName, setVendorName] = useState('');
+  const [selectedGap, setSelectedGap] = useState<WarehouseGapItem | null>(null);
+  const [gapBarcode, setGapBarcode] = useState('');
 
   const printScope = (): PrintScope => {
     if (printKind === 'pdf' && pdfFileId) return { pdfFileId };
@@ -99,27 +104,165 @@ export default function WarehouseDeskPage() {
         ))}
       </div>
 
-      {(dashboard?.missingPdfInvoices?.length ?? 0) > 0 && (
-        <Card title="PDF 없는 합포장" style={{ marginBottom: 16 }}>
-          <p>아래 합포장은 송장 PDF가 없어 마킹·인쇄에서 빠집니다. PDF를 다시 저장하면 다음 인쇄 때 포함됩니다.</p>
-          <table data-testid="missing-pdf-table" style={{ width: '100%' }}>
-            <thead>
-              <tr>
-                <th>송장</th>
-                <th>업체</th>
-                <th>수령자</th>
-              </tr>
-            </thead>
-            <tbody>
-              {dashboard?.missingPdfInvoices?.map((item) => (
-                <tr key={item.invoiceNo}>
-                  <td>{item.invoiceNo}</td>
-                  <td>{item.vendorName || '-'}</td>
-                  <td>{item.recipientName || '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {(dashboard?.gaps?.openCount ?? 0) > 0 && (
+        <Alert type="error">
+          확인 필요: 엑셀에만 {dashboard?.gaps?.excelOnlyOpen ?? 0}건, PDF에만 {dashboard?.gaps?.pdfOnlyOpen ?? 0}건, 로케이션 없음{' '}
+          {dashboard?.gaps?.missingLocationOpen ?? 0}건. 해당 건을 누른 뒤 제품 바코드를 스캔하세요.
+        </Alert>
+      )}
+
+      {((dashboard?.gaps?.excelOnly.length ?? 0) > 0 ||
+        (dashboard?.gaps?.pdfOnly.length ?? 0) > 0 ||
+        (dashboard?.gaps?.missingLocation.length ?? 0) > 0) && (
+        <Card title="확인 필요 송장" style={{ marginBottom: 16 }}>
+          <p>엑셀에만 있거나 PDF에만 있는 송장, 로케이션이 빈 송장을 기록합니다. 건을 누른 뒤 제품 바코드를 스캔하면 처리됩니다.</p>
+          {(dashboard?.gaps?.missingLocation.length ?? 0) > 0 && (
+            <>
+              <h3>로케이션 없음</h3>
+              <table data-testid="gap-location-table" style={{ width: '100%', marginBottom: 12 }}>
+                <thead>
+                  <tr>
+                    <th>송장</th>
+                    <th>업체</th>
+                    <th>수령자</th>
+                    <th>스캔 바코드</th>
+                    <th>상태</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard?.gaps?.missingLocation.map((item) => (
+                    <tr
+                      key={`loc-${item.invoiceNo}`}
+                      data-testid={`gap-location-${item.invoiceNo}`}
+                      onClick={() => {
+                        setSelectedGap(item);
+                        setGapBarcode('');
+                      }}
+                      style={{ cursor: 'pointer', background: selectedGap?.kind === 'missing_location' && selectedGap.invoiceNo === item.invoiceNo ? '#fff4d6' : undefined }}
+                    >
+                      <td>{item.invoiceNo}</td>
+                      <td>{item.vendorName || '-'}</td>
+                      <td>{item.recipientName || '-'}</td>
+                      <td>{(item.emptyBarcodes || []).join(', ') || '-'}</td>
+                      <td>{item.status === 'scanned' ? '스캔 완료' : '스캔 대기'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+          {(dashboard?.gaps?.excelOnly.length ?? 0) > 0 && (
+            <>
+              <h3>엑셀에만 있음</h3>
+              <table data-testid="gap-excel-table" style={{ width: '100%', marginBottom: 12 }}>
+                <thead>
+                  <tr>
+                    <th>송장</th>
+                    <th>업체</th>
+                    <th>수령자</th>
+                    <th>바코드</th>
+                    <th>상태</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard?.gaps?.excelOnly.map((item) => (
+                    <tr
+                      key={`excel-${item.invoiceNo}`}
+                      data-testid={`gap-excel-${item.invoiceNo}`}
+                      onClick={() => {
+                        setSelectedGap(item);
+                        setGapBarcode('');
+                      }}
+                      style={{ cursor: 'pointer', background: selectedGap?.kind === 'excel_only' && selectedGap.invoiceNo === item.invoiceNo ? '#fff4d6' : undefined }}
+                    >
+                      <td>{item.invoiceNo}</td>
+                      <td>{item.vendorName || '-'}</td>
+                      <td>{item.recipientName || '-'}</td>
+                      <td>{(item.barcodes || []).join(', ') || '-'}</td>
+                      <td>{item.status === 'scanned' ? '스캔 완료' : '스캔 대기'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+          {(dashboard?.gaps?.pdfOnly.length ?? 0) > 0 && (
+            <>
+              <h3>PDF에만 있음</h3>
+              <table data-testid="gap-pdf-table" style={{ width: '100%', marginBottom: 12 }}>
+                <thead>
+                  <tr>
+                    <th>송장</th>
+                    <th>파일</th>
+                    <th>쪽</th>
+                    <th>상태</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard?.gaps?.pdfOnly.map((item) => (
+                    <tr
+                      key={`pdf-${item.fileId}-${item.pageIndex}`}
+                      data-testid={`gap-pdf-${item.invoiceNo}`}
+                      onClick={() => {
+                        setSelectedGap(item);
+                        setGapBarcode('');
+                      }}
+                      style={{ cursor: 'pointer', background: selectedGap?.kind === 'pdf_only' && selectedGap.invoiceNo === item.invoiceNo && selectedGap.pageIndex === item.pageIndex ? '#fff4d6' : undefined }}
+                    >
+                      <td>{item.invoiceNo || '-'}</td>
+                      <td>{item.filename || '-'}</td>
+                      <td>{(item.pageIndex ?? 0) + 1}</td>
+                      <td>{item.status === 'scanned' ? '스캔 완료' : '스캔 대기'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+          {selectedGap && (
+            <div data-testid="gap-scan-panel" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span>
+                선택: {selectedGap.invoiceNo || '송장번호 없음'} ·{' '}
+                {selectedGap.kind === 'missing_location' ? '로케이션 없음' : selectedGap.kind === 'excel_only' ? '엑셀에만 있음' : 'PDF에만 있음'}
+              </span>
+              <input
+                data-testid="gap-barcode"
+                placeholder="제품 바코드 스캔"
+                value={gapBarcode}
+                onChange={(e) => setGapBarcode(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    (e.currentTarget.nextElementSibling as HTMLButtonElement | null)?.click();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                data-testid="gap-scan"
+                disabled={Boolean(busy) || !gapBarcode.trim()}
+                onClick={() =>
+                  void run('gap', async () => {
+                    const result = await scanGap({
+                      kind: selectedGap.kind,
+                      invoiceNo: selectedGap.invoiceNo,
+                      barcode: gapBarcode.trim(),
+                      fileId: selectedGap.fileId,
+                      pageIndex: selectedGap.pageIndex,
+                    });
+                    if (result.printed && result.fileId != null && result.pageIndex != null) {
+                      const blob = await fetchGapPdfBlob(result.fileId, result.pageIndex);
+                      printPdfBlob(blob);
+                    }
+                    setGapBarcode('');
+                    setMessage({ type: 'success', text: result.message });
+                  })
+                }
+              >
+                스캔 처리
+              </button>
+            </div>
+          )}
         </Card>
       )}
 
@@ -136,9 +279,11 @@ export default function WarehouseDeskPage() {
               if (!file) return;
               void run('excel', async () => {
                 const result = await uploadExcel(file);
+                const shown = (result.warnings || []).slice(0, 6);
+                const warning = shown.length ? ` 확인 필요: ${shown.join(' ')}` : '';
                 setMessage({
-                  type: 'success',
-                  text: `엑셀 저장 완료: 송장 ${result.invoices}건, 상품행 ${result.lines}건`,
+                  type: result.warnings?.length ? 'error' : 'success',
+                  text: `엑셀 저장 완료: 송장 ${result.invoices}건, 상품행 ${result.lines}건.${warning}`,
                 });
               });
               event.target.value = '';
@@ -159,7 +304,7 @@ export default function WarehouseDeskPage() {
               void run('pdf', async () => {
                 const result = await uploadPdf(file);
                 setMessage({
-                  type: 'success',
+                  type: result.unmatched ? 'error' : 'success',
                   text: `PDF 저장 완료: ${result.pages}쪽, 주문 연결 ${result.matched}건, 미연결 ${result.unmatched}건`,
                 });
               });
@@ -356,6 +501,7 @@ export default function WarehouseDeskPage() {
               <th>상태</th>
               <th>긴급</th>
               <th>PDF</th>
+              <th>로케이션</th>
               <th>수량</th>
             </tr>
           </thead>
@@ -379,6 +525,7 @@ export default function WarehouseDeskPage() {
                 </td>
                 <td>{order.urgent ? '긴급' : '-'}</td>
                 <td>{order.hasPdf ? '연결' : '없음'}</td>
+                <td>{order.missingLocation ? '없음' : '있음'}</td>
                 <td>{order.qty}</td>
               </tr>
             ))}

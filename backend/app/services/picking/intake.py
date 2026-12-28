@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import re
 import sqlite3
+from html.parser import HTMLParser
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -21,11 +22,12 @@ QTY_ALIASES = ("수량", "상품수량", "내품수량", "qty", "quantity")
 LOCATION_ALIASES = ("로케이션", "위치", "location", "로케이션번호")
 ORDER_NO_ALIASES = ("주문번호", "order_no", "주문번호1")
 ORDERED_AT_ALIASES = ("주문일", "주문일시", "주문일자", "결제일", "ordered_at")
-RECIPIENT_ALIASES = ("수령자", "수령인", "받는분", "받는사람", "이름", "고객명", "recipient")
-PHONE_ALIASES = ("연락처", "전화번호", "휴대폰", "핸드폰", "수령자전화", "phone", "mobile")
+RECIPIENT_ALIASES = ("수령자이름", "수령자명", "수령자", "수령인", "받는분명", "받는분", "받는사람", "이름", "고객명", "recipient")
+PHONE_ALIASES = ("수령자휴대폰", "수령자전화", "받는분휴대폰", "받는분전화", "연락처", "전화번호", "휴대폰", "핸드폰", "phone", "mobile")
 VENDOR_ALIASES = ("업체명", "업체", "판매처", "쇼핑몰", "거래처", "화주사", "화주", "vendor", "mall")
 
 TRACKING_RE = re.compile(r"\d{5}-\d{4}-\d{4}|\d{11,14}")
+LABEL_RE = re.compile(r"등기번호\s*[:：]?\s*(\d{5}-\d{4}-\d{4}|\d{11,14})")
 
 
 def warehouse_dir() -> Path:
@@ -62,12 +64,19 @@ def _find_column(columns: list[str], aliases: tuple[str, ...]) -> str | None:
         key = _norm_header(alias)
         if key in normalized:
             return normalized[key]
+    best = None
+    best_score = -1
     for col in columns:
         header = _norm_header(col)
         for alias in aliases:
-            if _norm_header(alias) and _norm_header(alias) in header:
-                return col
-    return None
+            key = _norm_header(alias)
+            if key and key in header:
+                # 수령자우편번호보다 수령자이름, 주문자휴대폰보다 수령자휴대폰을 고른다.
+                score = len(key) * 1000 - len(header)
+                if score > best_score:
+                    best = col
+                    best_score = score
+    return best
 
 
 def _cell(row: pd.Series, column: str | None) -> str:
@@ -79,12 +88,57 @@ def _cell(row: pd.Series, column: str | None) -> str:
     return str(value).strip()
 
 
+class _HtmlTableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "tr":
+            self._row = []
+        elif tag in {"td", "th"} and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"td", "th"} and self._cell is not None and self._row is not None:
+            self._row.append("".join(self._cell).replace("\xa0", " ").strip())
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if any(self._row):
+                self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _read_html_table(content: bytes) -> pd.DataFrame:
+    text = content.decode("utf-8-sig", errors="replace")
+    parser = _HtmlTableParser()
+    parser.feed(text)
+    if not parser.rows:
+        raise ValueError("엑셀 HTML에서 주문 표를 찾지 못했습니다.")
+    width = max(len(row) for row in parser.rows)
+    header = parser.rows[0] + [""] * (width - len(parser.rows[0]))
+    body = [row + [""] * (width - len(row)) for row in parser.rows[1:]]
+    return pd.DataFrame(body, columns=header).astype(str)
+
+
+def _looks_like_html_workbook(content: bytes) -> bool:
+    head = content.lstrip()[:500].lower()
+    return head.startswith(b"<") and (b"<html" in head or b"<table" in head or b"<meta" in head)
+
+
 def read_order_excel(content: bytes, filename: str) -> pd.DataFrame:
-    buffer = io.BytesIO(content)
     lower = filename.lower()
     if lower.endswith(".csv"):
-        return pd.read_csv(buffer, dtype=str)
-    return pd.read_excel(buffer, dtype=str)
+        return pd.read_csv(io.BytesIO(content), dtype=str)
+    if _looks_like_html_workbook(content):
+        return _read_html_table(content)
+    return pd.read_excel(io.BytesIO(content), dtype=str)
 
 
 def parse_order_rows(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
@@ -132,8 +186,7 @@ def parse_order_rows(df: pd.DataFrame) -> tuple[list[dict], list[str]]:
             continue
         location = _cell(row, mapping["location"])
         if not location:
-            errors.append(f"{int(index) + 2}행 로케이션이 비어 있습니다.")
-            continue
+            errors.append(f"{int(index) + 2}행 로케이션이 비어 있습니다. 출력 순서를 뒤로 밉니다.")
         rows.append(
             {
                 "invoice_no": invoice,
@@ -215,6 +268,18 @@ def save_excel_orders(con: sqlite3.Connection, rows: list[dict], filename: str, 
     return {"invoices": len(saved_invoices), "lines": len(rows), "skippedAssigned": skipped}
 
 
+def invoice_from_label_text(text: str) -> str:
+    """글로박스 송장에서 등기번호를 고른다. 앞에 있는 휴대폰 번호는 쓰지 않는다."""
+    labeled = LABEL_RE.search(text or "")
+    if labeled:
+        return normalize_invoice(labeled.group(1))
+    found = [normalize_invoice(item) for item in TRACKING_RE.findall(text or "")]
+    tracking = [item for item in found if len(item) == 13 and not item.startswith("010")]
+    if tracking:
+        return tracking[0]
+    return next((item for item in found if item and not item.startswith("010")), "")
+
+
 def extract_pdf_pages(content: bytes) -> list[dict]:
     import fitz
 
@@ -222,9 +287,7 @@ def extract_pdf_pages(content: bytes) -> list[dict]:
     pages = []
     for index, page in enumerate(doc):
         text = page.get_text() or ""
-        found = [normalize_invoice(item) for item in TRACKING_RE.findall(text)]
-        invoice = next((item for item in found if item), "")
-        pages.append({"page": index, "invoice_no": invoice, "text": text[:500]})
+        pages.append({"page": index, "invoice_no": invoice_from_label_text(text), "text": text[:500]})
     doc.close()
     return pages
 
