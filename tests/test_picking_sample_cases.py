@@ -183,6 +183,12 @@ def test_sample_original_upload_lists_gaps_and_prints_combo(isolated_runtime, tm
     assert printed.status_code == 200, printed.text
     assert printed.json()["invoiceCount"] == 1
     assert printed.json()["invoices"][0]["invoiceNo"] == COMBO
+    assert printed.json()["startNo"] == 1
+    assert printed.json()["endNo"] == 1
+    dashboard = client.get(f"/picking/dashboard?token={token}").json()
+    assert dashboard["markRanges"] == [{"startNo": 1, "endNo": 1, "count": 1}]
+    missing = dashboard["gaps"]["missingLocation"]
+    assert missing[0]["invoiceNo"] == COMBO
     stamped = client.get(f"/picking/marks/pdf?token={token}")
     assert stamped.status_code == 200
     assert stamped.content[:4] == b"%PDF"
@@ -386,3 +392,72 @@ def test_sample_combo_pick_after_print(isolated_runtime, tmp_path):
     assert combo["status"] == "picked"
     assert combo["missingLocation"] is True
     assert combo["qty"] == 4
+
+
+def _clone_located_combos(frame: pd.DataFrame, count: int) -> tuple[pd.DataFrame, list[str]]:
+    base = frame[frame["송장번호"].astype(str).str.replace("-", "", regex=False) == COMBO].copy()
+    pieces = [frame]
+    invoices = []
+    for index in range(1, count + 1):
+        invoice_no = f"60914900{index:05d}"
+        clone = base.copy()
+        clone["송장번호"] = invoice_no
+        clone["로케이션"] = f"3A-1-1-{index}"
+        pieces.append(clone)
+        invoices.append(invoice_no)
+    return pd.concat(pieces, ignore_index=True), invoices
+
+
+def test_sample_mark_ranges_split_every_thirty_and_start_without_cart(isolated_runtime, tmp_path):
+    token = _seed_user(tmp_path / "billing.db")
+    client = TestClient(app)
+    frame, extras = _clone_located_combos(_sample_frame(), 34)
+    pdf = _pdf_subset(extra=extras)
+    excel, uploaded = _upload(client, token, _html_excel(frame), pdf)
+    assert excel["invoices"] == 54
+    assert uploaded["matched"] == 52
+
+    printed = client.post(f"/picking/marks/print?token={token}", json={})
+    assert printed.status_code == 200, printed.text
+    invoices = printed.json()["invoices"]
+    assert len(invoices) == 35
+    assert [item["markNo"] for item in invoices] == list(range(1, 36))
+    assert invoices[0]["invoiceNo"] == extras[0]
+    assert invoices[-1]["invoiceNo"] == COMBO
+
+    dashboard = client.get(f"/picking/dashboard?token={token}").json()
+    assert dashboard["markRanges"] == [
+        {"startNo": 1, "endNo": 30, "count": 30},
+        {"startNo": 31, "endNo": 35, "count": 5},
+    ]
+    assert dashboard["pdfBatches"][0]["markMin"] == 1
+
+    first = client.post(f"/picking/marks/print?token={token}", json={"startNo": 1, "endNo": 30})
+    assert first.status_code == 200, first.text
+    assert [item["markNo"] for item in first.json()["invoices"]] == list(range(1, 31))
+    assert COMBO not in {item["invoiceNo"] for item in first.json()["invoices"]}
+
+    second = client.post(f"/picking/marks/print?token={token}", json={"startNo": 31, "endNo": 35})
+    assert second.status_code == 200, second.text
+    assert [item["markNo"] for item in second.json()["invoices"]] == [31, 32, 33, 34, 35]
+    assert second.json()["invoices"][-1]["invoiceNo"] == COMBO
+
+    start = client.post(
+        f"/picking/batches?token={token}",
+        json={
+            "requestId": "sample-range-31",
+            "mode": "multi_only",
+            "markStart": 31,
+            "markEnd": 35,
+            "singleToteCount": 0,
+            "singleToteCapacity": 50,
+        },
+    )
+    assert start.status_code == 200, start.text
+    snap = start.json()
+    assert "cartId" not in snap["cart"] or snap["cart"]["cartId"]
+    assert snap["cart"]["markStart"] == 31
+    assert snap["cart"]["markEnd"] == 35
+    assert snap["bins"][0]["markNo"] == 31
+    assert snap["bins"][-1]["markNo"] == 35
+    assert snap["bins"][-1]["invoiceTail"] == COMBO[-4:]
