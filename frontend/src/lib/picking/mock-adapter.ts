@@ -1,5 +1,6 @@
 import type { PickingAdapter } from './adapter';
 import {
+  MOCK_CART_DEFAULT_BINS,
   MOCK_CART_MAX_BINS,
   MOCK_COLUMNS,
   MOCK_PRODUCTS,
@@ -392,7 +393,7 @@ export function createMockAdapter(): PickingAdapter {
     kind: 'mock',
 
     async workOptions() {
-      return { pdfBatches: [], vendors: [] };
+      return { markMin: 1, markMax: MOCK_CART_DEFAULT_BINS, pdfBatches: [], vendors: [] };
     },
 
     async preview(req) {
@@ -482,7 +483,7 @@ export function createMockAdapter(): PickingAdapter {
         if (b.seen[requestId]) return b.seen[requestId] as PickingSnapshot;
         ensureVersion(b, expectedVersion);
         if (b.stage !== 'print_ready') {
-          throw new PickingApiError('validation', '출력이 끝난 뒤에 시작할 수 있습니다.', snapshotOf(b));
+          throw new PickingApiError('validation', '송장을 빈에 꽂은 뒤에 시작할 수 있습니다.', snapshotOf(b));
         }
         const first = relevantIndexes(b)[0];
         if (first === undefined) b.stage = 'batch_done';

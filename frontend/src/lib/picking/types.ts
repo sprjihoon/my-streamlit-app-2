@@ -38,6 +38,8 @@ export interface StartRequest {
 }
 
 export interface WorkScopeOption {
+  markMin?: number | null;
+  markMax?: number | null;
   pdfBatches: {
     fileId: number;
     seq: number;
@@ -127,7 +129,7 @@ export interface ProgressInfo {
 
 export type PickStage =
   | 'printing' // 합포장 라벨 출력 중
-  | 'print_ready' // 출력 완료, 피킹 시작 대기
+  | 'print_ready' // PC 출력 송장을 빈에 꽂고 피킹 시작 대기
   | 'await_scan' // 현재 상품 스캔 대기
   | 'active' // 스캔 완료, 점등 상태
   | 'batch_done'; // 모든 상품 완료, 인계 대기

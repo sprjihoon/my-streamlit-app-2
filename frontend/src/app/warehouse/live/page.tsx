@@ -128,6 +128,7 @@ export default function WarehouseLivePage() {
       >
         <Stat label="미처리 합포장" value={outbound?.comboOpen ?? '-'} />
         <Stat label="피킹 중 합포장" value={outbound?.comboAssigned ?? '-'} />
+        <Stat label="피킹 완료 합포장" value={outbound?.comboPicked ?? '-'} />
         <Stat label="마킹된 합포장" value={outbound?.markedOpen ?? '-'} />
         <Stat label="긴급 미처리" value={outbound?.urgentOpen ?? outbound?.urgentOrders ?? '-'} />
         <Stat label="미처리 단건" value={outbound?.singleOpen ?? '-'} />

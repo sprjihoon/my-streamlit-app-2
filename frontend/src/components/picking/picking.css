@@ -274,6 +274,17 @@
   line-height: 1.2;
 }
 
+.wp-bin.is-empty {
+  background: #0f172a;
+  color: #64748b;
+  opacity: 0.72;
+}
+
+.wp-bin.is-empty .wp-bin-no,
+.wp-bin.is-empty .wp-bin-val {
+  color: #64748b;
+}
+
 .wp-bin .wp-bin-val {
   flex: 1;
   display: flex;

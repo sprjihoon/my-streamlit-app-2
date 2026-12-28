@@ -202,6 +202,7 @@ def plan_batch_by_marks(
     mark_end: int,
     single_tote_count: int,
     single_tote_capacity: int,
+    allow_gaps: bool = False,
 ) -> dict:
     """출력된 마킹 번호 구간을 카트 빈 1..N에 그대로 대응시킨다."""
     invoices = group_invoices(lines)
@@ -214,11 +215,20 @@ def plan_batch_by_marks(
         if mark_start < 1 or mark_end < mark_start:
             raise ValueError("시작번호와 끝번호를 확인하세요.")
         by_mark = {inv.mark_no: inv for inv in multis if inv.mark_no is not None}
-        missing = [no for no in range(mark_start, mark_end + 1) if no not in by_mark]
-        if missing:
-            shown = ", ".join(str(no) for no in missing[:8])
-            raise ValueError(f"마킹되지 않은 번호가 있습니다: {shown}")
-        numbered = [(no - mark_start + 1, by_mark[no]) for no in range(mark_start, mark_end + 1)]
+        if allow_gaps:
+            numbered = [
+                (no - mark_start + 1, by_mark[no])
+                for no in range(mark_start, mark_end + 1)
+                if no in by_mark
+            ]
+            if not numbered:
+                raise ValueError("선택한 구간에 마킹된 합포장 송장이 없습니다.")
+        else:
+            missing = [no for no in range(mark_start, mark_end + 1) if no not in by_mark]
+            if missing:
+                shown = ", ".join(str(no) for no in missing[:8])
+                raise ValueError(f"마킹되지 않은 번호가 있습니다: {shown}")
+            numbered = [(no - mark_start + 1, by_mark[no]) for no in range(mark_start, mark_end + 1)]
         selected_multi = [inv for _, inv in numbered]
 
     route_stops = set().union(*(inv.stops for inv in selected_multi)) if selected_multi else set()

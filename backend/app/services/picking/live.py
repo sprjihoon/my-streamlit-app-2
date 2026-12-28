@@ -123,6 +123,7 @@ def _order_counts(con: sqlite3.Connection) -> dict:
         "total": 0,
         "comboOpen": 0,
         "comboAssigned": 0,
+        "comboPicked": 0,
         "singleOpen": 0,
         "singleAssigned": 0,
         "singlePicked": 0,
@@ -144,6 +145,8 @@ def _order_counts(con: sqlite3.Connection) -> dict:
         else:
             if status == "assigned":
                 counts["comboAssigned"] += 1
+            elif status == "picked":
+                counts["comboPicked"] += 1
             elif status == "open":
                 counts["comboOpen"] += 1
         if status == "open" and urgent:

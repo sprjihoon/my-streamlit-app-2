@@ -36,6 +36,7 @@ export type WarehouseDashboard = {
   urgentOrders: number;
   pdfMatched: number;
   missingPdf: number;
+  missingPdfInvoices?: { invoiceNo: string; recipientName: string; vendorName: string }[];
   pendingPrintJobs: number;
   markedOpen?: number;
   markMin?: number | null;
@@ -134,6 +135,7 @@ export type WarehouseLive = {
     unmarkedCombo?: number;
     comboOpen: number;
     comboAssigned: number;
+    comboPicked?: number;
     singleOpen: number;
     singleAssigned: number;
     singlePicked: number;

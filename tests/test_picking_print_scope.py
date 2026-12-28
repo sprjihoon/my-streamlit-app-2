@@ -179,24 +179,40 @@ def test_combo_print_follows_mark_order_by_pdf_or_vendor(isolated_runtime, tmp_p
     assert vendor_preview.status_code == 200, vendor_preview.text
     assert vendor_preview.json()["invoices"] == 1
 
+    vendor_span = client.post(
+        f"/picking/preview?token={token}",
+        json={
+            "cartId": "A01",
+            "mode": "multi_only",
+            "markStart": 1,
+            "markEnd": 3,
+            "singleToteCount": 0,
+            "singleToteCapacity": 50,
+            "vendorName": "봄날",
+        },
+    )
+    assert vendor_span.status_code == 200, vendor_span.text
+    assert vendor_span.json()["invoices"] == 2
+
     start = client.post(
         f"/picking/batches?token={token}",
         json={
             "cartId": "A01",
             "mode": "multi_only",
             "markStart": 1,
-            "markEnd": 1,
+            "markEnd": 3,
             "singleToteCount": 0,
             "singleToteCapacity": 50,
             "vendorName": "봄날",
-            "pdfFileId": first_pdf.json()["fileId"],
             "requestId": "scope-start-1",
         },
     )
     assert start.status_code == 200, start.text
     snap = start.json()
+    assert snap["cart"]["binCount"] == 3
     assert snap["bins"][0]["markNo"] == 1
-    assert snap["cart"]["binCount"] == 1
+    assert snap["bins"][1]["markNo"] is None
+    assert snap["bins"][2]["markNo"] == 3
 
     with sqlite3.connect(db_path) as con:
         marks = dict(con.execute("SELECT invoice_no, mark_no FROM wh_order WHERE mark_no IS NOT NULL"))

@@ -16,22 +16,27 @@ export function BinTile({
   onUndo: (ref: DestinationRef) => void;
 }) {
   const ref: DestinationRef = { type: 'bin', id: bin.no };
-  const interactive = bin.status === 'lit' || bin.status === 'done';
+  const empty = bin.markNo == null;
+  const interactive = !empty && (bin.status === 'lit' || bin.status === 'done');
   const value =
-    bin.status === 'lit' ? bin.target : bin.status === 'done' ? '✓ 완료' : bin.status === 'held' ? '보류' : '-';
+    empty ? '비움' : bin.status === 'lit' ? bin.target : bin.status === 'done' ? '✓ 완료' : bin.status === 'held' ? '보류' : '-';
 
   return (
     <button
       type="button"
-      className={`wp-bin is-${bin.status}`}
+      className={`wp-bin is-${bin.status}${empty ? ' is-empty' : ''}`}
       data-testid={`bin-${bin.no}`}
-      data-status={bin.status}
+      data-status={empty ? 'empty' : bin.status}
       data-target={bin.target}
-      aria-label={`${bin.markNo ?? bin.no}번 송장 ${bin.no}번 빈 ${bin.status === 'lit' ? `${bin.target}개 넣기` : bin.status}`}
+      aria-label={
+        empty
+          ? `${bin.no}번 빈 비움`
+          : `${bin.markNo}번 송장 ${bin.no}번 빈 ${bin.status === 'lit' ? `${bin.target}개 넣기` : bin.status}`
+      }
       disabled={!interactive}
       onClick={() => (bin.status === 'lit' ? onTouch(ref) : bin.status === 'done' ? onUndo(ref) : undefined)}
     >
-      <span className="wp-bin-no">{pad(bin.markNo ?? bin.no)}</span>
+      <span className="wp-bin-no">{empty ? '빈칸' : pad(bin.markNo)}</span>
       <span className="wp-bin-val">{value}</span>
       {bin.status === 'lit' && bin.urgent && <span className="wp-badge is-urgent">★</span>}
       {bin.status === 'lit' && bin.overCapacity && <span className="wp-badge is-over" style={{ right: bin.urgent ? 22 : 7 }}>!</span>}

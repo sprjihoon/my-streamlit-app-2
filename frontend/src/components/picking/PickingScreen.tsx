@@ -192,6 +192,7 @@ export function PickingBody({
 export function PrintGate({ snap, busy, onBegin }: { snap: PickingSnapshot; busy: boolean; onBegin: () => void }) {
   const printing = snap.stage === 'printing';
   const noLabels = snap.print.total === 0;
+  const hasEmptyBins = snap.bins.some((bin) => bin.markNo == null);
   const pct = snap.print.total > 0 ? (snap.print.done / snap.print.total) * 100 : 100;
   return (
     <div className="wp-center" data-testid="print-gate" data-stage={snap.stage}>
@@ -207,7 +208,7 @@ export function PrintGate({ snap, busy, onBegin }: { snap: PickingSnapshot; busy
             <div className="wp-bar-fill" style={{ width: `${pct}%` }} />
           </div>
           <div data-testid="print-count" style={{ fontSize: 20 }}>
-            {snap.print.done} / {snap.print.total}장
+            {printing ? `${snap.print.done} / ${snap.print.total}장` : `꽂을 송장 ${snap.print.total}장`}
           </div>
         </>
       )}
@@ -216,7 +217,9 @@ export function PrintGate({ snap, busy, onBegin }: { snap: PickingSnapshot; busy
           ? 'PC에서 합포장 라벨을 출력한 뒤 출력 완료를 누르면 시작할 수 있습니다.'
           : noLabels
             ? '단건만 모드입니다. 하단 수거함만 사용합니다.'
-            : '출력된 송장을 시작번호부터 빈 순서대로 꽂은 뒤 시작하세요.'}
+            : hasEmptyBins
+              ? 'PC에서 출력한 송장을 마킹 번호와 같은 빈에 꽂고, 다른 업체·차수 번호의 빈은 비워 두세요.'
+              : 'PC에서 출력한 마킹 송장을 빈에 꽂은 뒤 피킹을 시작하세요.'}
       </div>
       <button type="button" className="wp-btn is-primary" data-testid="begin-button" style={{ flex: 'none', width: 320, height: 64, fontSize: 22 }} disabled={printing || busy} onClick={onBegin}>
         {printing ? '출력 중…' : '피킹 시작'}

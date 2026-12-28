@@ -121,7 +121,8 @@ export function StartPanel({
         setPrefs((prev) => {
           const pdfFileId = prev.pdfFileId ?? next.pdfBatches[next.pdfBatches.length - 1]?.fileId ?? null;
           const vendorName = prev.vendorName || next.vendors[0]?.name || '';
-          return { ...prev, pdfFileId, vendorName };
+          const range = rangeForScope(prev.workKind, next, pdfFileId, vendorName);
+          return { ...prev, pdfFileId, vendorName, ...(range ?? {}) };
         });
       })
       .catch(() => setOptions({ pdfBatches: [], vendors: [] }));
@@ -184,11 +185,33 @@ export function StartPanel({
     set({ markEnd: Math.min(markEnd, maxEnd) });
   };
 
-  const applyScopeRange = (markMin: number | null, markMax: number | null) => {
-    if (markMin == null || markMax == null) return;
+  const rangeFromMarks = (markMin: number | null | undefined, markMax: number | null | undefined) => {
+    if (markMin == null || markMax == null) return null;
     const markStart = markMin;
     const markEnd = Math.min(markMax, markStart + MOCK_CART_MAX_BINS - 1);
-    set({ markStart, markEnd });
+    return { markStart, markEnd };
+  };
+
+  const applyScopeRange = (markMin: number | null | undefined, markMax: number | null | undefined) => {
+    const next = rangeFromMarks(markMin, markMax);
+    if (next) set(next);
+  };
+
+  const rangeForScope = (
+    kind: Prefs['workKind'],
+    next: WorkScopeOption,
+    pdfFileId: number | null,
+    vendorName: string,
+  ) => {
+    if (kind === 'pdf') {
+      const batch = next.pdfBatches.find((item) => item.fileId === pdfFileId) ?? next.pdfBatches[next.pdfBatches.length - 1];
+      return rangeFromMarks(batch?.markMin, batch?.markMax);
+    }
+    if (kind === 'vendor') {
+      const vendor = next.vendors.find((item) => item.name === vendorName) ?? next.vendors[0];
+      return rangeFromMarks(vendor?.markMin, vendor?.markMax);
+    }
+    return rangeFromMarks(next.markMin, next.markMax);
   };
 
   return (
@@ -234,6 +257,7 @@ export function StartPanel({
                     return;
                   }
                   set({ workKind: kind });
+                  applyScopeRange(options.markMin, options.markMax);
                 }}
               >
                 {label}
@@ -316,6 +340,9 @@ export function StartPanel({
                 ? `${prefs.markStart}번 송장 → 1번 빈, ${prefs.markEnd}번 송장 → ${binsUsed}번 빈`
                 : `시작번호와 끝번호를 확인하고, 한 카트에는 최대 ${MOCK_CART_MAX_BINS}장까지 넣습니다.`}
             </div>
+            {prefs.workKind !== 'all' && (
+              <div className="wp-note">다른 업체·차수 번호는 건너뛰고, 빈 번호는 마킹 번호에 맞춥니다.</div>
+            )}
           </div>
         )}
 

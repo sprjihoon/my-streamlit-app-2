@@ -329,6 +329,64 @@ def _load_batch(con: sqlite3.Connection, batch_id: str) -> dict:
     return json.loads(row[0])
 
 
+def _batch_invoice_nos(state: dict) -> list[str]:
+    combos = [str(item["invoiceNo"]) for item in state.get("invoices") or [] if item.get("invoiceNo")]
+    singles = [str(invoice) for invoice in state.get("singleInvoices") or []]
+    return combos + singles
+
+
+def _held_combo_bins(state: dict) -> set[int]:
+    held: set[int] = set()
+    for run in state.get("runs") or []:
+        for dest in run.get("dests") or []:
+            ref = dest.get("ref") or {}
+            if ref.get("type") == "bin" and dest.get("status") == "held":
+                held.add(int(ref["id"]))
+    return held
+
+
+def _mark_combo_picked(con: sqlite3.Connection, state: dict) -> None:
+    if state.get("stage") != "batch_done":
+        return
+    held_bins = _held_combo_bins(state)
+    for item in state.get("invoices") or []:
+        if int(item.get("bin") or 0) in held_bins:
+            continue
+        con.execute(
+            "UPDATE wh_order SET status = 'picked' WHERE invoice_no = ? AND status = 'assigned'",
+            (item["invoiceNo"],),
+        )
+
+
+def _release_batch_invoices(con: sqlite3.Connection, state: dict) -> None:
+    for invoice_no in _batch_invoice_nos(state):
+        con.execute(
+            "UPDATE wh_order SET status = 'open' WHERE invoice_no = ? AND status IN ('assigned', 'picked')",
+            (invoice_no,),
+        )
+
+
+def _settle_closed_batch(con: sqlite3.Connection, state: dict) -> None:
+    if state.get("stage") != "batch_done":
+        _release_batch_invoices(con, state)
+        return
+    _mark_combo_picked(con, state)
+    held_bins = _held_combo_bins(state)
+    for item in state.get("invoices") or []:
+        if int(item.get("bin") or 0) in held_bins:
+            con.execute(
+                "UPDATE wh_order SET status = 'open' WHERE invoice_no = ? AND status = 'assigned'",
+                (item["invoiceNo"],),
+            )
+    picked_singles = {item.get("invoiceNo") for item in state.get("pickedSingles") or []}
+    for invoice_no in state.get("singleInvoices") or []:
+        if invoice_no not in picked_singles:
+            con.execute(
+                "UPDATE wh_order SET status = 'open' WHERE invoice_no = ? AND status = 'assigned'",
+                (invoice_no,),
+            )
+
+
 def _save_batch(con: sqlite3.Connection, state: dict) -> None:
     con.execute(
         """
@@ -555,6 +613,7 @@ def _plan_from_request(con: sqlite3.Connection, req: StartPreviewRequest) -> dic
                 mark_end=req.markEnd,
                 single_tote_count=0 if req.mode == "multi_only" else req.singleToteCount,
                 single_tote_capacity=req.singleToteCapacity,
+                allow_gaps=scope is not None,
             )
         except ValueError as exc:
             _fail(400, "validation", str(exc))
@@ -691,6 +750,7 @@ def _mutate(batch_id: str, request_id: str, expected: int, token: Optional[str],
         elif isinstance(response, dict) and "version" in response:
             response = snapshot_of(state)
         _save_batch(con, state)
+        _mark_combo_picked(con, state)
         _remember(con, request_id, batch_id, response)
         con.commit()
         return response
@@ -705,7 +765,7 @@ def begin_picking(
 ):
     def work(con, state):
         if state["stage"] != "print_ready":
-            _fail(400, "validation", "출력이 끝난 뒤에 시작할 수 있습니다.", snapshot_of(state))
+            _fail(400, "validation", "송장을 빈에 꽂은 뒤에 시작할 수 있습니다.", snapshot_of(state))
         first = next(iter(_relevant_indexes(state)), None)
         if first is None:
             state["stage"] = "batch_done"
@@ -898,8 +958,16 @@ def close_batch(batch_id: str, token: Optional[str] = None, authorization: Optio
     require_user(token, authorization)
     ensure_picking_tables()
     with get_connection() as con:
-        con.execute("UPDATE wh_pick_batch SET closed = 1 WHERE batch_id = ?", (batch_id,))
-        bump_live(con, "close")
+        row = con.execute(
+            "SELECT state_json, closed FROM wh_pick_batch WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+        if not row[1]:
+            _settle_closed_batch(con, json.loads(row[0]))
+            con.execute("UPDATE wh_pick_batch SET closed = 1 WHERE batch_id = ?", (batch_id,))
+            bump_live(con, "close")
         con.commit()
     return {"ok": True}
 

@@ -99,6 +99,30 @@ export default function WarehouseDeskPage() {
         ))}
       </div>
 
+      {(dashboard?.missingPdfInvoices?.length ?? 0) > 0 && (
+        <Card title="PDF 없는 합포장" style={{ marginBottom: 16 }}>
+          <p>아래 합포장은 송장 PDF가 없어 마킹·인쇄에서 빠집니다. PDF를 다시 저장하면 다음 인쇄 때 포함됩니다.</p>
+          <table data-testid="missing-pdf-table" style={{ width: '100%' }}>
+            <thead>
+              <tr>
+                <th>송장</th>
+                <th>업체</th>
+                <th>수령자</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dashboard?.missingPdfInvoices?.map((item) => (
+                <tr key={item.invoiceNo}>
+                  <td>{item.invoiceNo}</td>
+                  <td>{item.vendorName || '-'}</td>
+                  <td>{item.recipientName || '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
         <Card title="주문정보 엑셀 저장">
           <p>송장번호, 바코드, 상품명, 수량, 로케이션이 있는 엑셀을 저장합니다. 업체명·판매처 컬럼이 있으면 업체별 출력에 사용합니다.</p>
@@ -271,26 +295,8 @@ export default function WarehouseDeskPage() {
         </div>
         <button
           type="button"
-          data-testid="mark-assign"
-          disabled={Boolean(busy)}
-          onClick={() =>
-            void run('mark', async () => {
-              const result = await assignMarks(printScope());
-              const skipped = result.skippedNoPdf.length ? ` PDF 없어 건너뜀 ${result.skippedNoPdf.length}건.` : '';
-              setMessage({
-                type: 'success',
-                text: `마킹 완료: 새로 ${result.assignedCount}장.${skipped} 번호 ${result.markMin ?? '-'} ~ ${result.markMax ?? '-'}`,
-              });
-            })
-          }
-        >
-          합포장 마킹
-        </button>
-        <button
-          type="button"
           data-testid="mark-print"
           disabled={Boolean(busy)}
-          style={{ marginLeft: 8 }}
           onClick={() =>
             void run('print', async () => {
               const scope = printScope();
@@ -308,6 +314,25 @@ export default function WarehouseDeskPage() {
         >
           프린터 인쇄
         </button>
+        <button
+          type="button"
+          data-testid="mark-assign"
+          disabled={Boolean(busy)}
+          style={{ marginLeft: 8 }}
+          onClick={() =>
+            void run('mark', async () => {
+              const result = await assignMarks(printScope());
+              const skipped = result.skippedNoPdf.length ? ` PDF 없어 건너뜀 ${result.skippedNoPdf.length}건.` : '';
+              setMessage({
+                type: 'success',
+                text: `마킹 완료: 새로 ${result.assignedCount}장.${skipped} 번호 ${result.markMin ?? '-'} ~ ${result.markMax ?? '-'}`,
+              });
+            })
+          }
+        >
+          합포장 마킹
+        </button>
+        <p style={{ marginTop: 8 }}>프린터 인쇄가 마킹을 함께 합니다. 번호만 다시 매길 때 합포장 마킹을 사용합니다.</p>
       </Card>
 
       <Card title="단건 송장 역발행" style={{ marginTop: 16 }}>

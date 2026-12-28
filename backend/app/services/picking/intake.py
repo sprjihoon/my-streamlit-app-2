@@ -365,10 +365,32 @@ def dashboard(con: sqlite3.Connection) -> dict:
         """
     ).fetchone()[0]
     pending_print = con.execute("SELECT COUNT(*) FROM wh_print_job WHERE status = 'pending'").fetchone()[0]
+    missing_combo_rows = con.execute(
+        """
+        SELECT o.invoice_no, o.recipient_name, TRIM(COALESCE(o.vendor_name, '')),
+               COUNT(DISTINCT l.sku) AS skus, COALESCE(SUM(l.qty), 0) AS qty
+        FROM wh_order o
+        LEFT JOIN wh_order_line l ON l.invoice_no = o.invoice_no
+        WHERE o.status = 'open'
+          AND o.invoice_no NOT IN (SELECT invoice_no FROM wh_pdf_page WHERE invoice_no IS NOT NULL AND invoice_no != '')
+        GROUP BY o.invoice_no
+        ORDER BY o.invoice_no
+        """
+    ).fetchall()
+    missing_pdf_invoices = [
+        {
+            "invoiceNo": row[0],
+            "recipientName": row[1] or "",
+            "vendorName": row[2] or "",
+        }
+        for row in missing_combo_rows
+        if not (int(row[3] or 0) == 1 and int(row[4] or 0) == 1)
+    ]
     return {
         "openOrders": open_orders,
         "urgentOrders": urgent,
         "pdfMatched": pdf_matched,
         "missingPdf": missing_pdf,
+        "missingPdfInvoices": missing_pdf_invoices,
         "pendingPrintJobs": pending_print,
     }

@@ -243,13 +243,20 @@ def invoices_for_mark_range(
     if missing:
         shown = ", ".join(str(no) for no in missing[:8])
         raise ValueError(f"마킹되지 않은 번호가 있습니다: {shown}")
-    blocked = [int(row[1]) for row in rows if row[2] != "open"]
+    scope = scoped_invoice_nos(con, pdf_file_id=pdf_file_id, vendor_name=vendor_name)
+    selected = rows
+    if scope is not None:
+        # 동선 마킹이면 업체·차수 번호가 중간에 비므로, 구간 안의 해당 송장만 고른다.
+        selected = [row for row in rows if row[0] in scope]
+        if not selected:
+            raise ValueError("선택한 차수·업체에 해당하는 마킹 송장이 없습니다.")
+    blocked = [int(row[1]) for row in selected if row[2] != "open"]
     if blocked:
         shown = ", ".join(str(no) for no in blocked[:8])
         raise ValueError(f"이미 배정된 번호가 있습니다: {shown}")
     invoices = [
         {"invoiceNo": row[0], "markNo": int(row[1]), "urgent": bool(row[3]), "bin": int(row[1]) - start + 1}
-        for row in rows
+        for row in selected
     ]
     missing_pdf = missing_pdf_invoices(con, [item["invoiceNo"] for item in invoices])
     if missing_pdf:
@@ -268,12 +275,6 @@ def invoices_for_mark_range(
             singles.append(item["invoiceNo"])
     if singles:
         raise ValueError(f"단건 송장은 출력하지 않습니다: {', '.join(singles[:5])}")
-    scope = scoped_invoice_nos(con, pdf_file_id=pdf_file_id, vendor_name=vendor_name)
-    if scope is not None:
-        outside = [item["markNo"] for item in invoices if item["invoiceNo"] not in scope]
-        if outside:
-            shown = ", ".join(str(no) for no in outside[:8])
-            raise ValueError(f"선택한 차수·업체에 없는 마킹 번호가 있습니다: {shown}")
     return invoices
 
 
