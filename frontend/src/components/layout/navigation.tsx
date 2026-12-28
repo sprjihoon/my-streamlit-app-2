@@ -8,7 +8,8 @@ import type { NavItem } from './types';
 
 export const IC = { size: 14, strokeWidth: 1.75 };
 
-export function canSeeNavItem(user: { is_admin?: boolean; can_manage_part_time?: boolean; department?: string; needs_contract?: boolean } | null, item: NavItem) {
+export function canSeeNavItem(user: { is_admin?: boolean; can_manage_part_time?: boolean; department?: string; needs_contract?: boolean; is_picking_worker?: boolean } | null, item: NavItem) {
+  if (user?.is_picking_worker) return item.href === '/warehouse' || item.href === '/warehouse/live' || item.href === '/warehouse/picking';
   if (item.workerOnly) return !user?.is_admin;
   if (item.partTimeAccess) return !!(user?.is_admin || user?.can_manage_part_time);
   if (user?.is_admin) return true;

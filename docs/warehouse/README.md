@@ -1,6 +1,6 @@
 # 창고 하이브리드 카트피킹 개발 안내
 
-틸리언 기존 로그인·직원 계정을 그대로 쓴다. 입고·반품·정산 테이블은 읽거나 쓰지 않는다.
+틸리언 기존 로그인·직원 계정을 그대로 쓴다. 피킹 작업자 계정은 `pick1`, `pick2`이고 비밀번호는 `1234`이다. 입고·반품·정산 테이블은 읽거나 쓰지 않는다.
 
 화면
 
@@ -121,7 +121,7 @@ desktop\reverse_issue\build.bat
 운영 DB에 쓰지 않는다. 테스트는 `tests/conftest.py`의 임시 DB만 사용한다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py tests/test_picking_workers.py -q
 ```
 
 ```bash

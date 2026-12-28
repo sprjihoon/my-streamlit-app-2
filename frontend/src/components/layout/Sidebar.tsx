@@ -17,8 +17,8 @@ export function Sidebar({
   onChangePassword: () => void;
   onLogout: () => void;
 }) {
-  const inboundItems = INBOUND_NAV_GROUP.items.filter((item) => canSeeNavItem(user, item));
-  const returnItems = RETURN_INFO_NAV_GROUP.items.filter((item) => canSeeNavItem(user, item));
+  const inboundItems = user?.is_picking_worker ? [] : INBOUND_NAV_GROUP.items.filter((item) => canSeeNavItem(user, item));
+  const returnItems = user?.is_picking_worker ? [] : RETURN_INFO_NAV_GROUP.items.filter((item) => canSeeNavItem(user, item));
 
   return (
     <aside className="sidebar">

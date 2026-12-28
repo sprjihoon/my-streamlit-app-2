@@ -70,8 +70,7 @@ export default function LoginPage() {
         localStorage.removeItem('must_change_password');
       }
 
-      // 메인 페이지로 이동
-      router.push('/');
+      router.push(data.user?.is_picking_worker ? '/warehouse/picking' : '/');
     } catch (err) {
       setError(err instanceof Error ? err.message : '로그인 실패');
     } finally {

@@ -19,4 +19,5 @@ export interface User {
   position?: string;
   department?: string;
   needs_contract?: boolean;
+  is_picking_worker?: boolean;
 }

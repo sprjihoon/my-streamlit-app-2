@@ -493,10 +493,11 @@ python -m pytest tests/test_leave_immediate.py -q
 - **프린터 인쇄**는 시작·끝 번호 없이 PDF 차수나 업체명으로 합포장을 마킹 번호 순으로 한 번에 출력한다.
 - 태블릿 `/warehouse/picking`은 PDF 차수나 업체명을 고른 뒤, 출력된 시작번호·끝번호를 입력하면 빈을 자동 배정한다. 한 카트는 최대 60장이다.
 - PC `/warehouse/live`에서 출고·피킹·역발행 진행을 한눈에 본다. 태블릿 스캔·터치와 PC 역발행이 있을 때 바로 갱신된다.
+- 피킹 작업자 계정은 `pick1`, `pick2`이고 비밀번호는 `1234`이다. 직원관리 등록 없이 로그인하면 창고 화면만 쓴다.
 - 단건은 Windows PC 역발행 프로그램이 상품 스캔 후 저장된 PDF를 출력하고 이지오토에 송장번호·바코드를 넣는다. 기본 서버는 운영 백엔드다.
 
 ```bash
-python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py -q
+python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_picking_reverse.py tests/test_picking_api_contract.py tests/test_picking_print_scope.py tests/test_picking_live.py tests/test_picking_workers.py -q
 ```
 
 ---
@@ -563,6 +564,12 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 ---
 
 ## 변경 이력
+
+### 2026-12-28
+- **feat(warehouse): 피킹 작업자 계정 pick1·pick2**
+  - 비밀번호 `1234`로 로그인하고, 첫 로그인 비밀번호 변경과 근로계약 작성을 건너뛴다
+  - 로그인 후 태블릿 피킹으로 들어가며 창고 메뉴만 보인다
+  - 검증: `tests/test_picking_workers.py`
 
 ### 2026-12-24
 - **feat(warehouse): 출고·피킹 진행 현황**

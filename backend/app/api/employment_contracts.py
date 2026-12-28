@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from backend.app.api.auth import ensure_users_table
+from backend.app.api.auth import ensure_users_table, is_picking_worker_username
 from backend.app.api.certificates import certificate_company_name
 from backend.app.api.logs import add_log
 from backend.app.api.settings import _ensure_settings_table
@@ -445,10 +445,12 @@ def worker_needs_contract(user_id: int, is_admin: bool = False) -> bool:
     ensure_contract_tables()
     with get_connection() as con:
         resigned = con.execute(
-            "SELECT resigned_on FROM users WHERE user_id = ?",
+            "SELECT resigned_on, username FROM users WHERE user_id = ?",
             (user_id,),
         ).fetchone()
         if resigned and (resigned[0] or "").strip():
+            return False
+        if resigned and is_picking_worker_username(resigned[1]):
             return False
         latest = _latest(con, user_id)
         if latest:
@@ -682,6 +684,7 @@ def _admin_profile_notices(exclude_user_id: int | None = None) -> list[dict]:
             WHERE (c.id IS NULL OR c.status = 'draft')
               AND (? IS NULL OR u.user_id != ?)
               AND LOWER(TRIM(COALESCE(u.username, ''))) != 'admin'
+              AND LOWER(TRIM(COALESCE(u.username, ''))) NOT IN ('pick1', 'pick2')
               AND TRIM(COALESCE(u.resigned_on, '')) = ''
             """,
             (exclude_user_id, exclude_user_id),
@@ -736,6 +739,7 @@ def list_contracts(token: str, view: str = "open"):
                   )
                 WHERE (c.id IS NULL OR c.status = 'draft')
                   AND LOWER(TRIM(COALESCE(u.username, ''))) != 'admin'
+                  AND LOWER(TRIM(COALESCE(u.username, ''))) NOT IN ('pick1', 'pick2')
                   AND TRIM(COALESCE(u.resigned_on, '')) = ''
                 ORDER BY COALESCE(u.department, ''), u.nickname
                 """

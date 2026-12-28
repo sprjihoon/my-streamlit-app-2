@@ -82,6 +82,34 @@ def hash_password(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
 
+PICKING_WORKERS = (
+    ("pick1", "피킹1"),
+    ("pick2", "피킹2"),
+)
+PICKING_WORKER_PASSWORD = "1234"
+
+
+def is_picking_worker_username(username: str | None) -> bool:
+    return (username or "").strip().lower() in {item[0] for item in PICKING_WORKERS}
+
+
+def ensure_picking_workers(con) -> None:
+    """아르바이트 피킹용 계정. 직원관리 등록 없이 바로 쓴다."""
+    for username, nickname in PICKING_WORKERS:
+        existing = con.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone()
+        if existing:
+            continue
+        con.execute(
+            """
+            INSERT INTO users (
+                username, password_hash, nickname, is_admin, department, position,
+                leave_exempt, must_change_password
+            ) VALUES (?, ?, ?, 0, '창고', '피킹', 1, 0)
+            """,
+            (username, hash_password(PICKING_WORKER_PASSWORD), nickname),
+        )
+
+
 def _parse_iso_date(value: str, label: str) -> str:
     text = (value or "").strip()
     try:
@@ -165,6 +193,7 @@ def ensure_users_table():
                 ('admin', hash_password('admin123'), '관리자', 1)
             )
 
+        ensure_picking_workers(con)
         con.commit()
 
 
@@ -239,6 +268,7 @@ async def login(request: LoginRequest):
                 "department": department,
                 "can_manage_part_time": bool(can_manage_part_time),
                 "needs_contract": worker_needs_contract(user_id, bool(is_admin)),
+                "is_picking_worker": is_picking_worker_username(username),
             }
         }
 
@@ -318,6 +348,7 @@ async def get_current_user(token: str):
             "can_manage_part_time": bool(user[11]) if user[11] else False,
             "resigned_on": user[12] or None,
             "needs_contract": worker_needs_contract(user[0], bool(user[3])),
+            "is_picking_worker": is_picking_worker_username(user[1]),
         }
 
 
