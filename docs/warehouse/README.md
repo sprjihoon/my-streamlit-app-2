@@ -158,6 +158,8 @@ cd frontend && npm run dev
 
 태블릿 Mock: `/warehouse/picking?adapter=mock&print=0&latency=0&dev=1`
 
+2026-12-29 검증: pytest 38건, Playwright 16건, 격리 시뮬레이션에서 같은 위치는 수량이 많은 상품을 먼저 집고, 로케이션이 바뀌면 그다음으로 넘어가며, 빈 로케이션은 맨 뒤였다. 샘플 엑셀·PDF 합포장 1건도 끝까지 피킹했다.
+
 ## 배포
 
 `main`에 push하면 Vercel(프론트)과 Railway(백엔드)가 자동 배포된다. 로컬 `npm run build` 결과로 배포하지 않는다.

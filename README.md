@@ -574,7 +574,10 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 - **feat(warehouse): 태블릿에 로케이션·수량 동선 GUI를 보여 준다**
   - 상품은 로케이션 순이고, 같은 위치에서는 수량이 많은 상품을 먼저 집는다
   - 현재·다음 위치 칩, 수량, 남은 동선을 표시하고 바뀌는 칸을 강조한다
-  - 검증: `tests/test_picking.py`, `frontend/e2e/warehouse-picking.spec.ts`
+  - 검증: pytest 38건, Playwright 16건, 격리 시뮬레이션에서 같은 위치 대량 우선·로케이션 순·빈 로케이션 맨 뒤를 확인
+- **test(warehouse): 동선 GUI와 피킹 순서를 다시 검증한다**
+  - 샘플 엑셀·PDF 합포장 1건을 끝까지 피킹했다
+  - 태블릿 Mock에서 위치 칩, 수량, 다음 동선이 상품마다 바뀌는 것을 확인했다
 
 ### 2026-12-28
 - **feat(warehouse): 마킹 번호를 우체국 송장 오른쪽 아래에 검정으로 찍는다**
