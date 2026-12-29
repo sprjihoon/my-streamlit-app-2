@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 
 from backend.app.api.picking import ensure_picking_tables
 from backend.app.main import app
-from backend.app.services.picking.batch_planner import OrderLine, is_single_invoice, plan_batch
-from backend.app.services.picking.location_route import parse_location, stop_key
+from backend.app.services.picking.batch_planner import OrderLine, is_single_invoice, plan_batch, plan_batch_by_marks
+from backend.app.services.picking.location_route import move_kind, parse_location, stop_key
 
 
 def _seed_user(db_path, token="tok-pick"):
@@ -125,6 +125,28 @@ def test_urgent_gets_front_bin_and_route_includes_nearby_single():
     assert "S2" not in planned["singles"]
 
 
+def test_pick_order_is_location_then_quantity():
+    lines = [
+        OrderLine("M1", "LOW", "1", "소량", "3J-2-4-1", 1, "2026-12-01", False, 1),
+        OrderLine("M1", "HIGH", "2", "대량", "3J-2-4-1", 12, "2026-12-01", False, 1),
+        OrderLine("M1", "NEXT", "3", "다음위치대량", "3J-2-5-3", 20, "2026-12-01", False, 1),
+        OrderLine("M2", "CELL", "4", "옆칸", "3J-2-4-3", 1, "2026-12-01", False, 2),
+        OrderLine("M2", "MISS", "5", "빈위치", "", 9, "2026-12-01", False, 2),
+    ]
+    planned = plan_batch_by_marks(
+        lines,
+        mode="multi_only",
+        mark_start=1,
+        mark_end=2,
+        single_tote_count=0,
+        single_tote_capacity=50,
+    )
+    assert [item["sku"] for item in planned["products"]] == ["HIGH", "LOW", "CELL", "NEXT", "MISS"]
+    assert move_kind("3J-2-4-1", "3J-2-4-1") == "same_cell"
+    assert move_kind("3J-2-4-1", "3J-2-4-3") == "same_level"
+    assert move_kind("3J-2-4-1", "3J-2-5-3") == "same_rack"
+
+
 def test_picking_api_scan_put_and_idempotent_retry(isolated_runtime, tmp_path):
     db_path = tmp_path / "billing.db"
     token = _seed_user(db_path)
@@ -210,6 +232,10 @@ def test_picking_api_scan_put_and_idempotent_retry(isolated_runtime, tmp_path):
     assert begin.status_code == 200
     snap = begin.json()
     assert snap["stage"] == "await_scan"
+    assert snap["route"]["upcoming"][0]["location"] == snap["product"]["recommendedLocation"]
+    assert snap["route"]["move"] in {"same_cell", "same_level", "same_rack", "same_aisle", "same_floor", "next_floor", "missing", "last"}
+    if snap["next"]:
+        assert snap["next"]["qty"] >= 1
     barcode = snap["product"]["barcode"]
 
     scan = client.post(

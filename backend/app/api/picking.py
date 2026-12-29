@@ -17,7 +17,8 @@ from fastapi import APIRouter, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend.app.services.picking.batch_planner import OrderLine, plan_batch, plan_batch_by_marks
+from backend.app.services.picking.batch_planner import OrderLine, plan_batch, plan_batch_by_marks, product_pick_qty
+from backend.app.services.picking.location_route import level_delta, move_kind, stop_key
 from backend.app.services.picking.gaps import build_gap_pdf, ensure_gap_tables, list_gaps, scan_gap
 from backend.app.services.picking.intake import (
     dashboard,
@@ -509,6 +510,27 @@ def snapshot_of(state: dict, notice: dict | None = None) -> dict:
     pos = rel.index(state["currentIndex"]) if state["currentIndex"] in rel else -1
     next_index = next((i for i in rel if i > state["currentIndex"]), None)
     next_product = state["products"][next_index] if next_index is not None else None
+    current_location = str((product or {}).get("recommendedLocation") or "")
+    next_location = str((next_product or {}).get("recommendedLocation") or "") if next_product else None
+    upcoming = []
+    if product:
+        started = False
+        for index in rel:
+            if index == state["currentIndex"]:
+                started = True
+            if not started:
+                continue
+            item = state["products"][index]
+            upcoming.append(
+                {
+                    "name": item["name"],
+                    "location": item["recommendedLocation"],
+                    "qty": product_pick_qty(item),
+                    "stop": stop_key(item["recommendedLocation"]),
+                }
+            )
+            if len(upcoming) >= 5:
+                break
 
     def _sum(items: list[dict], key: str) -> int:
         return sum(int(item[key]) for item in items)
@@ -530,7 +552,18 @@ def snapshot_of(state: dict, notice: dict | None = None) -> dict:
         },
         "next": None
         if not next_product
-        else {"name": next_product["name"], "location": next_product["recommendedLocation"]},
+        else {
+            "name": next_product["name"],
+            "location": next_product["recommendedLocation"],
+            "qty": product_pick_qty(next_product),
+        },
+        "route": None
+        if not product
+        else {
+            "move": move_kind(current_location, next_location),
+            "levelDelta": level_delta(current_location, next_location),
+            "upcoming": upcoming,
+        },
         "productIndex": {
             "current": len(rel) if state["stage"] == "batch_done" else (pos + 1 if pos >= 0 else 0),
             "total": len(rel),

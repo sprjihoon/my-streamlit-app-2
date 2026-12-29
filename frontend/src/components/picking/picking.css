@@ -216,6 +216,128 @@
   line-height: 1.1;
 }
 
+/* ── 동선 가이드 ──────────────────────────────────────── */
+.wp-route {
+  flex: none;
+  background: #1e293b;
+  border-radius: 12px;
+  padding: 8px 12px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wp-route-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wp-route-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.wp-route-side.is-next {
+  justify-content: flex-end;
+}
+.wp-route-kicker {
+  font-size: 12px;
+  color: #94a3b8;
+  flex: none;
+}
+.wp-route-tiles {
+  display: flex;
+  gap: 4px;
+}
+.wp-route-tile {
+  min-width: 34px;
+  padding: 3px 6px 4px;
+  border-radius: 8px;
+  background: #0f172a;
+  text-align: center;
+}
+.wp-route-tile span {
+  display: block;
+  font-size: 10px;
+  color: #94a3b8;
+  line-height: 1;
+}
+.wp-route-tile b {
+  display: block;
+  font-size: 18px;
+  line-height: 1.15;
+  color: #e2e8f0;
+}
+.wp-route-tiles.is-now .wp-route-tile {
+  background: #1d4ed8;
+}
+.wp-route-tiles.is-now .wp-route-tile span,
+.wp-route-tiles.is-now .wp-route-tile b {
+  color: #fff;
+}
+.wp-route-tile.is-changed {
+  background: #b45309;
+}
+.wp-route-tile.is-changed span,
+.wp-route-tile.is-changed b {
+  color: #fff7ed;
+}
+.wp-route-qty {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f8fafc;
+  flex: none;
+}
+.wp-route-move {
+  flex: none;
+  min-width: 86px;
+  text-align: center;
+  color: #fbbf24;
+}
+.wp-route-move.is-same_cell,
+.wp-route-move.is-same_level {
+  color: #4ade80;
+}
+.wp-route-move.is-last,
+.wp-route-move.is-missing {
+  color: #94a3b8;
+}
+.wp-route-arrow {
+  display: block;
+  font-size: 18px;
+  line-height: 1;
+}
+.wp-route-move b {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+}
+.wp-route-last {
+  color: #94a3b8;
+  font-size: 16px;
+}
+.wp-route-stops {
+  display: flex;
+  gap: 6px;
+  overflow: hidden;
+}
+.wp-route-stop {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+.wp-route-stop.is-now {
+  background: #1d4ed8;
+  color: #fff;
+}
+.wp-route-stop.is-gap {
+  margin-left: 8px;
+}
+
 /* ── 섹션 제목 ────────────────────────────────────────── */
 .wp-section {
   display: flex;

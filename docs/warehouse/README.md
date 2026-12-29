@@ -23,6 +23,8 @@ PC 출고 준비
 태블릿 피킹
   작업자가 PDF 차수 또는 업체명을 고르고, 출력된 시작번호·끝번호 입력
   카트 번호는 고르지 않는다. 서버가 그 구간을 카트 빈 1..N에 자동 배정
+  상품은 로케이션 동선 순이고, 같은 위치에서는 수량이 많은 상품을 먼저 집는다
+  화면은 현재·다음 위치 칩, 수량, 남은 동선을 보여 준다
   상품 스캔 후 점등된 빈에 투입
   단건은 하단 수거함에 모은다
 
@@ -100,7 +102,8 @@ desktop\reverse_issue\build.bat
 | `backend/app/services/picking/print_job.py` | 합포장 인쇄 PDF, 우체국 송장 오른쪽 아래 검정 마킹 |
 | `backend/app/services/picking/reverse_issue.py` | 단건 매칭·완료 |
 | `backend/app/services/picking/gaps.py` | 엑셀·PDF 불일치와 빈 로케이션 기록·스캔 |
-| `backend/app/services/picking/batch_planner.py` | 배치 구성, 단건 판별 |
+| `backend/app/services/picking/batch_planner.py` | 배치 구성, 단건 판별, 로케이션 후 수량 순 피킹 |
+| `frontend/src/components/picking/RouteGuide.tsx` | 태블릿 동선 칩·수량·다음 이동 |
 | `frontend/src/app/warehouse/page.tsx` | PC 출고 준비 |
 | `frontend/src/app/warehouse/live/page.tsx` | PC 진행 현황 |
 | `frontend/src/app/warehouse/picking` | 태블릿 피킹 |

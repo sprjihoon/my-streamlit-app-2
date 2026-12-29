@@ -44,6 +44,11 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
     await expect(page.getByTestId('product-name')).toHaveText('베이직 티셔츠 / BLACK / M');
     await expect(page.getByTestId('product-location')).toContainText('A-02-01');
     await expect(page.getByTestId('total-qty')).toHaveText('20개');
+    await expect(page.getByTestId('route-guide')).toBeVisible();
+    await expect(page.getByTestId('route-guide')).toHaveAttribute('data-move', 'same_cell');
+    await expect(page.getByTestId('route-current-qty')).toHaveText('20개');
+    await expect(page.getByTestId('route-next-qty')).toHaveText('2개');
+    await expect(page.getByTestId('route-move')).toContainText('같은 칸');
     await expect(page.locator('[data-status="lit"]')).toHaveCount(0);
     await expect(page.getByTestId('guide')).toContainText('바코드를 스캔');
 
@@ -75,14 +80,16 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
   test('상품을 끝내면 완료 연출 후 다음 상품으로 자동 전환하고 단건은 수거함을 채운다', async ({ page }) => {
     await open(page);
     await start(page);
-    await expect(page.getByTestId('product-index')).toHaveText('상품 1/5');
-    await expect(page.getByTestId('next-preview')).toContainText('후드집업');
+    await expect(page.getByTestId('product-index')).toHaveText('상품 1/6');
+    await expect(page.getByTestId('next-preview')).toContainText('캡모자');
 
     await scanCurrent(page);
     await finishProduct(page);
     await expect(page.getByTestId('transition-banner')).toBeVisible();
-    await expect(page.getByTestId('product-name')).toHaveText('후드집업 / GRAY / L');
-    await expect(page.getByTestId('product-index')).toHaveText('상품 2/5');
+    await expect(page.getByTestId('product-name')).toHaveText('캡모자 / NAVY / FREE');
+    await expect(page.getByTestId('product-index')).toHaveText('상품 2/6');
+    await expect(page.getByTestId('route-current-qty')).toHaveText('2개');
+    await expect(page.getByTestId('next-preview')).toContainText('후드집업');
     await expect(page.getByTestId('guide')).toContainText('바코드를 스캔');
     await expect(page.getByTestId('tote-1-filled')).toContainText('12/50');
     await expect(page.getByTestId('bin-1')).toHaveAttribute('data-status', 'idle');
@@ -93,7 +100,7 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
     await start(page);
 
     const names: string[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       const name = (await page.getByTestId('product-name').textContent()) || '';
       names.push(name);
       await scanCurrent(page);
@@ -108,12 +115,14 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
         await expect(page.getByTestId('tote-2')).toHaveAttribute('data-target', '20');
       }
       await finishProduct(page);
-      if (i < 4) await expect(page.getByTestId('product-name')).not.toHaveText(name);
+      if (i < 5) await expect(page.getByTestId('product-name')).not.toHaveText(name);
     }
     expect(names.some((n) => n.startsWith('에코백'))).toBe(true);
+    expect(names[0].startsWith('베이직')).toBe(true);
+    expect(names[1].startsWith('캡모자')).toBe(true);
 
     await expect(page.getByTestId('done-screen')).toBeVisible();
-    await expect(page.getByTestId('done-units')).toHaveText('106');
+    await expect(page.getByTestId('done-units')).toHaveText('108');
     await expect(page.getByTestId('done-held')).toHaveText('0');
 
     await page.getByTestId('handoff-top').click();
@@ -173,7 +182,7 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
 
     // 남은 빈을 끝내면 보류가 있어도 다음 상품으로 넘어간다
     await finishProduct(page);
-    await expect(page.getByTestId('product-name')).toHaveText('후드집업 / GRAY / L');
+    await expect(page.getByTestId('product-name')).toHaveText('캡모자 / NAVY / FREE');
   });
 
   test('저장 실패(응답 유실) 후 재시도해도 한 번만 처리된다', async ({ page }) => {
@@ -237,7 +246,7 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
     await start(page, 'multi_only');
     await expect(page.getByTestId('tote-row')).toHaveCount(0);
     // 단건 전용 상품(USB 케이블)은 제외 → 4종
-    await expect(page.getByTestId('product-index')).toHaveText('상품 1/4');
+    await expect(page.getByTestId('product-index')).toHaveText('상품 1/5');
     await scanCurrent(page);
     await expect(page.getByTestId('total-qty')).toHaveText('8개');
   });
@@ -248,7 +257,7 @@ test.describe('창고 하이브리드 카트피킹 (Mock)', () => {
     await page.getByTestId('menu-button').click();
     await page.getByTestId('menu-stop-single').click();
     await page.getByTestId('confirm-ok').click();
-    await expect(page.getByTestId('product-index')).toHaveText('상품 1/4');
+    await expect(page.getByTestId('product-index')).toHaveText('상품 1/5');
     await scanCurrent(page);
     await expect(page.getByTestId('total-qty')).toHaveText('8개');
     await expect(page.getByTestId('tote-1')).toHaveAttribute('data-status', 'idle');

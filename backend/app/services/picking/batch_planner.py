@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from backend.app.services.picking.location_route import location_sort_key, stop_key
+from backend.app.services.picking.location_route import location_sort_key, product_route_sort_key, stop_key
 
 
 @dataclass
@@ -37,6 +37,19 @@ class PlannedInvoice:
     @property
     def stops(self) -> set[str]:
         return {stop_key(line.location) for line in self.lines if (line.location or "").strip()}
+
+
+def product_pick_qty(product: dict) -> int:
+    bins = product.get("bins") or {}
+    return sum(int(v) for v in bins.values()) + int(product.get("singles") or 0)
+
+
+def _product_pick_key(product: dict) -> tuple:
+    return product_route_sort_key(
+        str(product.get("recommendedLocation") or ""),
+        product_pick_qty(product),
+        str(product.get("sku") or ""),
+    )
 
 
 def is_single_invoice(lines: list[OrderLine]) -> bool:
@@ -189,7 +202,7 @@ def plan_batch(
         product["locations"] = sorted(product["locations"], key=location_sort_key)
         product["recommendedLocation"] = product["locations"][0]
         product_list.append(product)
-    product_list.sort(key=lambda item: location_sort_key(item["recommendedLocation"]))
+    product_list.sort(key=_product_pick_key)
 
     stops = {stop_key(p["recommendedLocation"]) for p in product_list}
     return {
@@ -294,7 +307,7 @@ def plan_batch_by_marks(
         product["locations"] = sorted(product["locations"], key=location_sort_key)
         product["recommendedLocation"] = product["locations"][0]
         product_list.append(product)
-    product_list.sort(key=lambda item: location_sort_key(item["recommendedLocation"]))
+    product_list.sort(key=_product_pick_key)
 
     stops = {stop_key(p["recommendedLocation"]) for p in product_list}
     return {

@@ -122,6 +122,31 @@ export interface ProductInfo {
 export interface NextProductInfo {
   name: string;
   location: string;
+  qty?: number;
+}
+
+export type RouteMove =
+  | 'same_cell'
+  | 'same_level'
+  | 'same_rack'
+  | 'same_aisle'
+  | 'same_floor'
+  | 'next_floor'
+  | 'missing'
+  | 'unknown'
+  | 'last';
+
+export interface RouteStop {
+  name: string;
+  location: string;
+  qty: number;
+  stop: string;
+}
+
+export interface RouteInfo {
+  move: RouteMove;
+  levelDelta: number;
+  upcoming: RouteStop[];
 }
 
 export interface ProgressInfo {
@@ -164,6 +189,7 @@ export interface PickingSnapshot {
   /** 현재 상품 (batch_done이면 null) */
   product: ProductInfo | null;
   next: NextProductInfo | null;
+  route?: RouteInfo | null;
   productIndex: { current: number; total: number };
   bins: BinState[];
   totes: ToteState[];

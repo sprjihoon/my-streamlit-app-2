@@ -39,6 +39,16 @@ export const MOCK_PRODUCTS: MockProduct[] = [
     singles: 12,
   },
   {
+    // 같은 위치의 소량. 대량(티셔츠 20개) 다음에 집는다.
+    sku: '8801234567895',
+    barcode: '8801234567895',
+    name: '캡모자 / NAVY / FREE',
+    locations: ['A-02-01'],
+    recommendedLocation: 'A-02-01',
+    bins: { 12: 2 },
+    singles: 0,
+  },
+  {
     sku: '8801234567891',
     barcode: '8801234567891',
     name: '후드집업 / GRAY / L',

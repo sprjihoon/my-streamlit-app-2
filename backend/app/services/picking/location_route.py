@@ -69,3 +69,44 @@ def location_sort_key(raw: str) -> tuple:
 def compare_location(a: str, b: str) -> int:
     ka, kb = location_sort_key(a), location_sort_key(b)
     return (ka > kb) - (ka < kb)
+
+
+def product_route_sort_key(location: str, qty: int, sku: str = "") -> tuple:
+    """로케이션 동선이 먼저이고, 같은 위치에서는 수량이 많은 상품이 앞이다."""
+    return (*location_sort_key(location), -int(qty), sku or "")
+
+
+def move_kind(current: str, nxt: str | None) -> str:
+    if nxt is None:
+        return "last"
+    cur = (current or "").strip()
+    dest = (nxt or "").strip()
+    if not cur or not dest:
+        return "missing"
+    if cur == dest:
+        return "same_cell"
+    a, b = parse_location(cur), parse_location(dest)
+    if not a or not b:
+        return "unknown"
+    if (a.floor, a.aisle, a.rack, a.level, a.cell) == (b.floor, b.aisle, b.rack, b.level, b.cell):
+        return "same_cell"
+    if a.floor == b.floor and a.aisle == b.aisle and a.rack == b.rack and a.level == b.level:
+        return "same_level"
+    if a.floor == b.floor and a.aisle == b.aisle and a.rack == b.rack:
+        return "same_rack"
+    if a.floor == b.floor and a.aisle == b.aisle:
+        return "same_aisle"
+    if a.floor == b.floor:
+        return "same_floor"
+    return "next_floor"
+
+
+def level_delta(current: str, nxt: str | None) -> int:
+    if not nxt:
+        return 0
+    a, b = parse_location(current or ""), parse_location(nxt)
+    if not a or not b:
+        return 0
+    if a.floor == b.floor and a.aisle == b.aisle and a.rack == b.rack:
+        return b.level - a.level
+    return 0

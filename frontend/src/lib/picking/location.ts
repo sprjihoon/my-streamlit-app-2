@@ -43,16 +43,99 @@ export function stopKey(raw: string): string {
   return `${p.floor ?? ''}${p.aisle}-${p.rack}`;
 }
 
-/** 동선 정렬용 비교 (층 → 열 → 랙 → 단 → 셀) */
+export type RouteMove =
+  | 'same_cell'
+  | 'same_level'
+  | 'same_rack'
+  | 'same_aisle'
+  | 'same_floor'
+  | 'next_floor'
+  | 'missing'
+  | 'unknown'
+  | 'last';
+
+export interface LocationTile {
+  key: string;
+  label: string;
+  value: string;
+}
+
+function locationSortTuple(raw: string): [number, string, number, string, number, number, number] {
+  const text = (raw || '').trim();
+  if (!text) return [2, '', 0, '', 0, 0, 0];
+  const parsed = parseLocation(text);
+  if (!parsed) return [1, text, 0, '', 0, 0, 0];
+  return [0, '', parsed.floor ?? 0, parsed.aisle, parsed.rack, parsed.level, parsed.cell];
+}
+
+/** 동선 정렬용 비교 (층 → 열 → 랙 → 단 → 셀). 빈 위치는 맨 뒤. */
 export function compareLocation(a: string, b: string): number {
-  const pa = parseLocation(a);
-  const pb = parseLocation(b);
-  if (!pa || !pb) return a.localeCompare(b);
-  return (
-    (pa.floor ?? 0) - (pb.floor ?? 0) ||
-    pa.aisle.localeCompare(pb.aisle) ||
-    pa.rack - pb.rack ||
-    pa.level - pb.level ||
-    pa.cell - pb.cell
-  );
+  const ka = locationSortTuple(a);
+  const kb = locationSortTuple(b);
+  for (let i = 0; i < ka.length; i++) {
+    if (ka[i] < kb[i]) return -1;
+    if (ka[i] > kb[i]) return 1;
+  }
+  return 0;
+}
+
+/** 로케이션 순이 먼저이고, 같은 위치에서는 수량이 많은 상품이 앞이다. */
+export function comparePickRoute(aLoc: string, aQty: number, bLoc: string, bQty: number, aSku = '', bSku = ''): number {
+  return compareLocation(aLoc, bLoc) || bQty - aQty || aSku.localeCompare(bSku);
+}
+
+export function locationTiles(raw: string): LocationTile[] {
+  const text = (raw || '').trim();
+  if (!text) return [{ key: 'missing', label: '위치', value: '없음' }];
+  const parsed = parseLocation(text);
+  if (!parsed) return [{ key: 'raw', label: '위치', value: text }];
+  const tiles: LocationTile[] = [];
+  if (parsed.floor != null) tiles.push({ key: 'floor', label: '층', value: String(parsed.floor) });
+  tiles.push({ key: 'aisle', label: '열', value: parsed.aisle });
+  tiles.push({ key: 'rack', label: '랙', value: String(parsed.rack) });
+  tiles.push({ key: 'level', label: '단', value: String(parsed.level) });
+  if (parsed.floor != null) tiles.push({ key: 'cell', label: '셀', value: String(parsed.cell) });
+  return tiles;
+}
+
+export function moveKind(current: string, next: string | null | undefined): RouteMove {
+  if (next == null) return 'last';
+  const cur = (current || '').trim();
+  const dest = (next || '').trim();
+  if (!cur || !dest) return 'missing';
+  if (cur === dest) return 'same_cell';
+  const a = parseLocation(cur);
+  const b = parseLocation(dest);
+  if (!a || !b) return 'unknown';
+  if (a.floor === b.floor && a.aisle === b.aisle && a.rack === b.rack && a.level === b.level && a.cell === b.cell) {
+    return 'same_cell';
+  }
+  if (a.floor === b.floor && a.aisle === b.aisle && a.rack === b.rack && a.level === b.level) return 'same_level';
+  if (a.floor === b.floor && a.aisle === b.aisle && a.rack === b.rack) return 'same_rack';
+  if (a.floor === b.floor && a.aisle === b.aisle) return 'same_aisle';
+  if (a.floor === b.floor) return 'same_floor';
+  return 'next_floor';
+}
+
+export function levelDelta(current: string, next: string | null | undefined): number {
+  if (!next) return 0;
+  const a = parseLocation(current || '');
+  const b = parseLocation(next);
+  if (!a || !b) return 0;
+  if (a.floor === b.floor && a.aisle === b.aisle && a.rack === b.rack) return b.level - a.level;
+  return 0;
+}
+
+export function changedTileKeys(current: string, next: string | null | undefined): Set<string> {
+  const changed = new Set<string>();
+  if (!next) return changed;
+  const from = locationTiles(current);
+  const to = locationTiles(next);
+  const keys = new Set([...from.map((t) => t.key), ...to.map((t) => t.key)]);
+  for (const key of keys) {
+    const a = from.find((t) => t.key === key)?.value;
+    const b = to.find((t) => t.key === key)?.value;
+    if (a !== b) changed.add(key);
+  }
+  return changed;
 }

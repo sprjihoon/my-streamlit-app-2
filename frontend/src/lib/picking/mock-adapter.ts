@@ -9,7 +9,7 @@ import {
   mockInvoiceTail,
   type MockProduct,
 } from './mock-data';
-import { stopKey } from './location';
+import { comparePickRoute, levelDelta, moveKind, stopKey } from './location';
 import {
   PickingApiError,
   type BinState,
@@ -169,7 +169,14 @@ function planProducts(req: PlanInput): MockProduct[] {
     if (Object.keys(bins).length === 0 && singles === 0) continue;
     out.push({ ...product, bins, singles });
   }
+  out.sort((a, b) =>
+    comparePickRoute(a.recommendedLocation, mockQty(a), b.recommendedLocation, mockQty(b), a.sku, b.sku),
+  );
   return out;
+}
+
+function mockQty(product: MockProduct): number {
+  return Object.values(product.bins).reduce((acc, qty) => acc + qty, 0) + product.singles;
 }
 
 function binTotals(products: MockProduct[]): Map<number, number> {
@@ -285,7 +292,27 @@ function snapshotOf(b: Batch, notice: PickingSnapshot['notice'] = null): Picking
           recommendedLocation: product.recommendedLocation,
         }
       : null,
-    next: nextProduct ? { name: nextProduct.name, location: nextProduct.recommendedLocation } : null,
+    next: nextProduct
+      ? { name: nextProduct.name, location: nextProduct.recommendedLocation, qty: mockQty(nextProduct) }
+      : null,
+    route: product
+      ? {
+          move: moveKind(product.recommendedLocation, nextProduct?.recommendedLocation ?? null),
+          levelDelta: levelDelta(product.recommendedLocation, nextProduct?.recommendedLocation ?? null),
+          upcoming: rel
+            .slice(Math.max(0, rel.indexOf(b.currentIndex)))
+            .slice(0, 5)
+            .map((i) => {
+              const item = b.products[i];
+              return {
+                name: item.name,
+                location: item.recommendedLocation,
+                qty: mockQty(item),
+                stop: stopKey(item.recommendedLocation),
+              };
+            }),
+        }
+      : null,
     productIndex: {
       current: b.stage === 'batch_done' ? rel.length : pos >= 0 ? pos + 1 : 0,
       total: rel.length,

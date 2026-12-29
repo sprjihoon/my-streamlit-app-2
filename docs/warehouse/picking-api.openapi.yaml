@@ -319,6 +319,7 @@ components:
             total: { type: integer }
         product: { type: object, nullable: true }
         next: { type: object, nullable: true }
+        route: { type: object, nullable: true }
         productIndex: { type: object }
         bins: { type: array, items: { type: object } }
         totes: { type: array, items: { type: object } }

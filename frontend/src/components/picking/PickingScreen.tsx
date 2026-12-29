@@ -6,6 +6,7 @@ import type { DestinationRef, HandoffPart, PickingSnapshot } from '@/lib/picking
 import { PICK_MODE_LABEL } from '@/lib/picking/types';
 import { Confirm, HoldDialog } from './dialogs';
 import { BinGrid, ToteRow } from './PickingGrid';
+import { RouteGuide } from './RouteGuide';
 
 export interface PickingActions {
   touch: (ref: DestinationRef) => void;
@@ -122,6 +123,8 @@ export function PickingBody({
             </div>
           )}
         </div>
+
+        <RouteGuide snap={snap} />
 
         {hasBins && (
           <>
