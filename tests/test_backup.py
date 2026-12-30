@@ -125,3 +125,12 @@ def test_run_backup_waits_after_failure(isolated_runtime, monkeypatch):
     result = backup.run_backup()
     assert result["skipped"] is True
     assert result["reason"] == "backup_retry_wait"
+
+
+def test_stale_lock_from_previous_host_is_replaced(isolated_runtime):
+    lock_path = backup._lock_path()
+    lock_path.write_text("old-host:1", encoding="ascii")
+    fd = backup._acquire_lock()
+    assert fd is not None
+    backup._release_lock(fd)
+    assert not lock_path.exists()

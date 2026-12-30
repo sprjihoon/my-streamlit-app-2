@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import sqlite3
 import tempfile
 import zipfile
@@ -182,12 +183,36 @@ def prune_old_backups(client=None, keep_days: int | None = None) -> int:
     return deleted
 
 
+def _lock_token() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+def _lock_holder_alive(token: str) -> bool:
+    try:
+        host, pid_text = token.split(":", 1)
+        pid = int(pid_text)
+    except ValueError:
+        return False
+    if host != socket.gethostname():
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def _acquire_lock() -> int | None:
     lock_path = _lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     if lock_path.exists():
         age = now_kst().timestamp() - lock_path.stat().st_mtime
-        if age > _LOCK_STALE_SECONDS:
+        try:
+            token = lock_path.read_text(encoding="ascii").strip()
+        except OSError:
+            token = ""
+        stale = age > _LOCK_STALE_SECONDS or not _lock_holder_alive(token)
+        if stale:
             try:
                 lock_path.unlink()
             except OSError:
@@ -198,7 +223,7 @@ def _acquire_lock() -> int | None:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return None
-    os.write(fd, str(os.getpid()).encode("ascii"))
+    os.write(fd, _lock_token().encode("ascii"))
     return fd
 
 
