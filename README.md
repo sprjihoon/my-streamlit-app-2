@@ -489,6 +489,8 @@ python -m pytest tests/test_leave_immediate.py -q
 
 개발 안내: [docs/warehouse/README.md](docs/warehouse/README.md)
 
+이지어드민 API 연동 기준: [docs/warehouse/ezadmin-api.md](docs/warehouse/ezadmin-api.md)
+
 - PC `/warehouse`에서 주문 엑셀·송장 PDF·긴급을 저장하고, 서버가 단건을 뺀 합포장에 로케이션 동선 순으로 마킹한다.
 - **인쇄할 합포장**은 전체, 마킹 번호, 송장 PDF 차수, 업체명 중 하나로 합포장만 고른다. PDF 차수는 송장 PDF 업로드 묶음이다. **프린터 인쇄**는 고른 합포장을 마킹 번호 순으로 한 번에 출력한다. 마킹 번호는 우체국 송장 오른쪽 아래에 검정으로 찍힌다. PDF가 A4여도 남는 A4 여백이 아니라 실제 송장 영역을 기준으로 한다.
 - 긴급은 이름, 연락처, 바코드, 송장번호 중 하나로 찾아 등록하고, 등록된 목록에서 삭제한다. 저장된 주문은 10건씩 페이지로 보고 실제 로케이션을 표시한다.
@@ -514,7 +516,16 @@ python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_p
 | 프론트엔드 | Next.js 14 (Vercel 배포) |
 | 백엔드 | FastAPI (Railway 배포, Dockerfile.backend) |
 | DB | SQLite (Railway Volume) |
+| 백업 | 네이버 클라우드 Object Storage `tillion-backup` |
 | 도메인 | https://tillion.io.kr |
+
+운영 DB `billing.db`와 업로드 폴더 `uploads`는 Railway 볼륨에 있다. 매일 한국 시간 3시 이후 한 번, SQLite 백업으로 DB를 복사하고 업로드 파일과 함께 zip으로 묶어 `tillion-backup` 버킷의 `daily/날짜/`에 올린다. 30일이 지난 백업은 지운다. 키는 Railway 환경변수에만 넣는다.
+
+| 환경변수 | 용도 |
+|---|---|
+| `NCLOUD_ACCESS_KEY` | 백업 전용 서브 계정 Access Key |
+| `NCLOUD_SECRET_KEY` | 백업 전용 서브 계정 Secret Key |
+| `NCLOUD_BACKUP_BUCKET` | 기본값 `tillion-backup` |
 
 ## 로컬 개발
 
@@ -569,6 +580,15 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 ---
 
 ## 변경 이력
+
+### 2026-12-30
+- **feat(backup): 운영 DB와 업로드 파일을 네이버 클라우드에 매일 백업한다**
+  - SQLite 백업으로 `billing.db`를 복사하고 `uploads`와 함께 zip으로 올린다
+  - 버킷은 `tillion-backup`이고, 키는 Railway 환경변수에만 둔다
+- **docs(warehouse): 이지어드민 API 연동 기준을 문서로 남긴다**
+  - 주문·상품·재고·로케이션은 받아 저장하고, 송장 이미지 조회는 쓰지 않는다
+  - 국내출고 송장은 주문정보와 우체국 집배코드로 자체 출력한다
+  - 자체 출력이 준비되기 전에는 엑셀·PDF 업로드를 유지한다
 
 ### 2026-12-29
 - **feat(warehouse): 태블릿에 로케이션·수량 동선 GUI를 보여 준다**

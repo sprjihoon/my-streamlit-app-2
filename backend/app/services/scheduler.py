@@ -199,12 +199,27 @@ async def send_daily_report():
         print(f"[Scheduler] Daily report error: {e}")
 
 
+async def _run_backup_if_due():
+    from backend.app.services.backup import backup_configured, run_backup, should_run_scheduled_backup
+
+    if not backup_configured() or not should_run_scheduled_backup():
+        return
+    result = await asyncio.to_thread(run_backup)
+    if result.get("skipped"):
+        return
+    if result.get("ok"):
+        print(f"[Scheduler] Backup uploaded: {result.get('key')}")
+    else:
+        print(f"[Scheduler] Backup failed: {result.get('reason')}")
+
+
 async def scheduler_loop():
     """스케줄러 메인 루프"""
     print("[Scheduler] Started")
     
     while True:
         now = datetime.now()
+        await _run_backup_if_due()
         
         # 오전 10시 체크 (10:00 ~ 10:01 사이)
         if now.hour == 10 and now.minute == 0:

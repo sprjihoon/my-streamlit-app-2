@@ -112,6 +112,8 @@ desktop\reverse_issue\build.bat
 
 태블릿 계약 초안: `docs/warehouse/picking-api.openapi.yaml`
 
+이지어드민 API 연동 기준: [ezadmin-api.md](ezadmin-api.md). 지금은 엑셀·PDF 업로드를 유지하고, API는 나중에 붙인다.
+
 ## API
 
 인증은 기존 세션 토큰이다. query `token` 또는 `Authorization: Bearer`.

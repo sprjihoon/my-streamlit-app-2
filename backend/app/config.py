@@ -114,6 +114,18 @@ class Settings(BaseSettings):
     EMS_SENDER_TEL2: str = "10"
     EMS_SENDER_TEL3: str = "2723"
     EMS_SENDER_TEL4: str = "9490"
+
+    # ─────────────────────────────────────
+    # 네이버 클라우드 Object Storage 백업
+    # 값은 Railway 환경변수로만 넣고 git에 커밋하지 않는다.
+    # ─────────────────────────────────────
+    NCLOUD_ACCESS_KEY: str = ""
+    NCLOUD_SECRET_KEY: str = ""
+    NCLOUD_BACKUP_BUCKET: str = "tillion-backup"
+    NCLOUD_BACKUP_ENDPOINT: str = "https://kr.object.ncloudstorage.com"
+    NCLOUD_BACKUP_REGION: str = "kr-standard"
+    BACKUP_KEEP_DAYS: int = 30
+    BACKUP_HOUR_KST: int = 3
     
     @property
     def cors_origins_list(self) -> List[str]:
