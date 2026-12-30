@@ -196,4 +196,5 @@ export const ADMIN_NAV_ITEMS: NavItem[] = [
   { href: '/users', label: '사용자 관리', icon: <Users {...IC} /> },
   { href: '/logs', label: '활동 로그', icon: <ScrollText {...IC} /> },
   { href: '/settings', label: '회사 설정', icon: <Settings {...IC} /> },
+  { href: '/backup', label: '데이터 복원', icon: <Settings {...IC} /> },
 ];

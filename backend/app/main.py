@@ -11,8 +11,9 @@ logic/ 모듈을 감싸는 얇은 API 레이어.
     gunicorn backend.app.main:app -w 4 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from backend.app.api import health_router, calculate_router, upload_router, vendors_router, rates_router, insights_router, invoices_router, auth_router, logs_router, estimate_router
 from backend.app.api.settings import router as settings_router
@@ -39,6 +40,7 @@ from backend.app.api.payroll_ledgers import router as payroll_ledgers_router, en
 from backend.app.api.payroll_slips import router as payroll_slips_router
 from backend.app.api.part_time import router as part_time_router
 from backend.app.api.picking import router as picking_router, ensure_picking_tables
+from backend.app.api.backup import router as backup_router
 from backend.app.services.journal_move import router as journal_move_router
 from backend.app.config import settings
 
@@ -60,6 +62,19 @@ app.add_middleware(
     allow_headers=settings.CORS_ALLOW_HEADERS.split(",") if settings.CORS_ALLOW_HEADERS != "*" else ["*"],
     expose_headers=["Content-Disposition"],
 )
+
+
+@app.middleware("http")
+async def block_during_restore(request: Request, call_next):
+    from backend.app.services.backup import restore_in_progress
+
+    path = request.url.path
+    if restore_in_progress() and path not in {"/health", "/backup/restore", "/backup/status"}:
+        return JSONResponse(
+            {"detail": "데이터 복원 중입니다. 잠시 후 다시 시도해 주세요."},
+            status_code=503,
+        )
+    return await call_next(request)
 
 
 # 라우터 등록
@@ -97,6 +112,7 @@ app.include_router(payroll_ledgers_router)
 app.include_router(payroll_slips_router)
 app.include_router(part_time_router)
 app.include_router(picking_router)
+app.include_router(backup_router)
 app.include_router(journal_move_router)
 
 

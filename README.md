@@ -517,6 +517,7 @@ python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_p
 | 백엔드 | FastAPI (Railway 배포, Dockerfile.backend) |
 | DB | SQLite (Railway Volume) |
 | 백업 | 네이버 클라우드 Object Storage `tillion-backup` |
+| 복원 | 관리자 메뉴 데이터 복원 `/backup` |
 | 도메인 | https://tillion.io.kr |
 
 ## 운영 백업
@@ -544,7 +545,7 @@ Railway 볼륨은 재시작 뒤에도 파일을 남긴다. 볼륨이 지워지�
 - 버킷: `tillion-backup`
 - 공개: 비공개
 - 암호화: NCP 관리형 키
-- 경로: `daily/YYYY-MM-DD/tillion-backup-YYYYMMDD-HHMMSS.zip`
+- 경로: `daily/YYYY-MM-DD/tillion-backup-YYYYMMDD-HHMMSSffffff.zip`
 
 zip 안의 파일
 
@@ -575,13 +576,19 @@ zip 안의 파일
 
 복구
 
-1. 네이버 클라우드 콘솔에서 `tillion-backup` 버킷의 해당 날짜 zip을 받는다.
-2. zip을 풀어 `billing.db`와 `uploads`를 확인한다.
-3. 운영 서버를 멈춘 뒤 Railway 볼륨의 `/app/data/billing.db`와 `/app/data/uploads`를 백업 파일로 바꾼다.
-4. 서버를 다시 켜고 로그인, 주문, 송장 PDF가 보이는지 확인한다.
+관리자 메뉴 **데이터 복원**(`/backup`)에서 날짜를 고르고 확인한 뒤 되돌린다. 장애가 나면 서버가 알아서 덮어쓰지는 않는다.
+
+1. 관리자로 로그인해 데이터 복원을 연다.
+2. 되돌릴 백업을 고른다.
+3. 이후 데이터가 사라진다는 안내를 확인하고 `복원`을 입력한다.
+4. 서버가 현재 상태를 한 번 더 백업한 뒤, 고른 zip의 `billing.db`와 `uploads`로 바꾼다.
+5. 복원 중에는 저장과 업로드가 잠시 멈춘다. 백업 파일이 커서 몇 분 걸릴 수 있다.
+6. 끝나면 다시 로그인하고 주문, 송장 PDF가 보이는지 확인한다.
+
+콘솔에서 zip을 받아 직접 바꿔야 하면 서버를 멈춘 뒤 `/app/data/billing.db`와 `/app/data/uploads`를 교체하고, 남아 있는 `billing.db-wal`과 `billing.db-shm`을 지운다.
 
 ```bash
-python -m pytest tests/test_backup.py -q
+python -m pytest tests/test_backup.py tests/test_backup_restore.py -q
 ```
 
 ## 로컬 개발
@@ -646,6 +653,8 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
   - DB와 업로드 파일을 같이 보관하고, 30일이 지난 백업은 지운다
 - **fix(backup): 네이버 클라우드 업로드가 AccessDenied로 실패하지 않게 한다**
   - boto3 기본 체크섬을 끄고, 실패하면 15분 뒤에 다시 시도한다
+- **feat(backup): 관리자가 확인한 뒤에만 날짜별 백업으로 되돌린다**
+  - 복원 직전에 현재 상태를 다시 백업하고, 복원 중에는 저장을 막는다
 - **docs(warehouse): 이지어드민 API 연동 기준을 문서로 남긴다**
   - 주문·상품·재고·로케이션은 받아 저장하고, 송장 이미지 조회는 쓰지 않는다
   - 국내출고 송장은 주문정보와 우체국 집배코드로 자체 출력한다

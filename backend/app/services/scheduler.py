@@ -219,6 +219,11 @@ async def scheduler_loop():
     
     while True:
         now = datetime.now()
+        from backend.app.services.backup import restore_in_progress
+
+        if restore_in_progress():
+            await asyncio.sleep(5)
+            continue
         await _run_backup_if_due()
         
         # 오전 10시 체크 (10:00 ~ 10:01 사이)
