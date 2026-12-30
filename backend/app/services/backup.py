@@ -17,6 +17,7 @@ from backend.app.config import settings
 _log = logging.getLogger("backup")
 KST = ZoneInfo("Asia/Seoul")
 _LOCK_STALE_SECONDS = 2 * 60 * 60
+_RETRY_AFTER_SECONDS = 15 * 60
 
 
 def backup_configured() -> bool:
@@ -46,6 +47,31 @@ def _upload_dir() -> Path:
 
 def _lock_path() -> Path:
     return _db_path().parent / ".backup.lock"
+
+
+def _fail_path() -> Path:
+    return _db_path().parent / ".backup.fail"
+
+
+def recently_failed() -> bool:
+    path = _fail_path()
+    if not path.exists():
+        return False
+    age = now_kst().timestamp() - path.stat().st_mtime
+    return age < _RETRY_AFTER_SECONDS
+
+
+def _mark_failed() -> None:
+    path = _fail_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(now_kst().isoformat(timespec="seconds"), encoding="utf-8")
+
+
+def _clear_failed() -> None:
+    try:
+        _fail_path().unlink()
+    except OSError:
+        pass
 
 
 def copy_sqlite(src_path: Path, dst_path: Path) -> None:
@@ -96,13 +122,21 @@ def build_backup_zip(zip_path: Path) -> dict[str, Any]:
 
 def _s3_client():
     import boto3
+    from botocore.config import Config
 
+    # boto3 1.36+ 기본 CRC 체크섬은 네이버 클라우드가 AccessDenied로 거절한다.
     return boto3.client(
         "s3",
         endpoint_url=settings.NCLOUD_BACKUP_ENDPOINT,
         region_name=settings.NCLOUD_BACKUP_REGION,
         aws_access_key_id=settings.NCLOUD_ACCESS_KEY,
         aws_secret_access_key=settings.NCLOUD_SECRET_KEY,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
     )
 
 
@@ -184,6 +218,8 @@ def _release_lock(fd: int | None) -> None:
 def run_backup(*, force: bool = False) -> dict[str, Any]:
     if not backup_configured():
         return {"ok": False, "skipped": True, "reason": "backup_not_configured"}
+    if not force and recently_failed():
+        return {"ok": False, "skipped": True, "reason": "backup_retry_wait"}
 
     fd = _acquire_lock()
     if fd is None:
@@ -192,6 +228,7 @@ def run_backup(*, force: bool = False) -> dict[str, Any]:
     try:
         client = _s3_client()
         if not force and today_backup_exists(client):
+            _clear_failed()
             return {"ok": True, "skipped": True, "reason": "already_backed_up_today"}
 
         stamp = now_kst().strftime("%Y%m%d-%H%M%S")
@@ -209,9 +246,11 @@ def run_backup(*, force: bool = False) -> dict[str, Any]:
             "deleted": deleted,
             **built,
         }
+        _clear_failed()
         _log.info("[backup] uploaded %s", object_key)
         return result
     except Exception as exc:
+        _mark_failed()
         _log.exception("[backup] failed")
         return {"ok": False, "skipped": False, "reason": str(exc)}
     finally:

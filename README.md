@@ -561,6 +561,8 @@ zip 안의 파일
 - 같은 날 이미 올라간 백업이 있으면 다시 올리지 않는다
 - 30일이 지난 `daily/` 백업은 지운다
 - 키가 없으면 백업을 건너뛴다
+- 업로드가 실패하면 15분 뒤에 다시 시도한다
+- 네이버 클라우드는 최신 boto3 기본 체크섬을 받지 않으므로, 업로드 때 그 체크섬을 끈다
 
 키는 Railway 백엔드 서비스 `my-streamlit-app-2`의 Variables에만 넣는다. GitHub, Vercel, 채팅에 넣지 않는다.
 
@@ -641,6 +643,8 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
   - 버킷은 `tillion-backup`이고, 키는 Railway 환경변수에만 둔다
 - **docs: 운영 백업 대상, 저장 위치, 복구 순서를 README에 적는다**
   - DB와 업로드 파일을 같이 보관하고, 30일이 지난 백업은 지운다
+- **fix(backup): 네이버 클라우드 업로드가 AccessDenied로 실패하지 않게 한다**
+  - boto3 기본 체크섬을 끄고, 실패하면 15분 뒤에 다시 시도한다
 - **docs(warehouse): 이지어드민 API 연동 기준을 문서로 남긴다**
   - 주문·상품·재고·로케이션은 받아 저장하고, 송장 이미지 조회는 쓰지 않는다
   - 국내출고 송장은 주문정보와 우체국 집배코드로 자체 출력한다

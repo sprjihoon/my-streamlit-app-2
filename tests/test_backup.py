@@ -95,3 +95,33 @@ def test_scheduled_backup_waits_until_hour():
     after = datetime(2026, 12, 30, 3, 0, tzinfo=ZoneInfo("Asia/Seoul"))
     assert backup.should_run_scheduled_backup(before) is False
     assert backup.should_run_scheduled_backup(after) is True
+
+
+def test_s3_client_disables_ncp_rejected_checksums(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def fake_client(service, **kwargs):
+        captured["service"] = service
+        captured["config"] = kwargs.get("config")
+        return object()
+
+    monkeypatch.setattr(settings, "NCLOUD_ACCESS_KEY", "test-access")
+    monkeypatch.setattr(settings, "NCLOUD_SECRET_KEY", "test-secret")
+    monkeypatch.setattr("boto3.client", fake_client)
+
+    backup._s3_client()
+    config = captured["config"]
+    assert captured["service"] == "s3"
+    assert config.signature_version == "s3v4"
+    assert config.s3["addressing_style"] == "path"
+    assert config.request_checksum_calculation == "when_required"
+    assert config.response_checksum_validation == "when_required"
+
+
+def test_run_backup_waits_after_failure(isolated_runtime, monkeypatch):
+    monkeypatch.setattr(settings, "NCLOUD_ACCESS_KEY", "test-access")
+    monkeypatch.setattr(settings, "NCLOUD_SECRET_KEY", "test-secret")
+    backup._mark_failed()
+    result = backup.run_backup()
+    assert result["skipped"] is True
+    assert result["reason"] == "backup_retry_wait"
