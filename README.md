@@ -519,13 +519,67 @@ python -m pytest tests/test_picking.py tests/test_picking_intake.py tests/test_p
 | 백업 | 네이버 클라우드 Object Storage `tillion-backup` |
 | 도메인 | https://tillion.io.kr |
 
-운영 DB `billing.db`와 업로드 폴더 `uploads`는 Railway 볼륨에 있다. 매일 한국 시간 3시 이후 한 번, SQLite 백업으로 DB를 복사하고 업로드 파일과 함께 zip으로 묶어 `tillion-backup` 버킷의 `daily/날짜/`에 올린다. 30일이 지난 백업은 지운다. 키는 Railway 환경변수에만 넣는다.
+## 운영 백업
+
+Railway 볼륨은 재시작 뒤에도 파일을 남긴다. 볼륨이 지워지거나 파일이 깨지면 되돌릴 복사본이 필요하므로, 운영 데이터는 네이버 클라우드에 따로 둔다.
+
+운영 위치
+
+- DB: `/app/data/billing.db`
+- 업로드: `/app/data/uploads`
+
+백업에 넣는 것
+
+- `billing.db` 전체. 주문, 정산, 입고, 반품, 창고 피킹, 직원·급여 기록을 포함한다
+- `uploads` 전체. 창고 송장 PDF, 입고·수선 사진, 계약서 등 업로드 파일을 포함한다
+
+백업에 넣지 않는 것
+
+- 코드, 환경변수, Access Key
+- Railway 볼륨 자체
+
+저장 위치
+
+- 서비스: 네이버 클라우드 Object Storage, 한국 리전
+- 버킷: `tillion-backup`
+- 공개: 비공개
+- 암호화: NCP 관리형 키
+- 경로: `daily/YYYY-MM-DD/tillion-backup-YYYYMMDD-HHMMSS.zip`
+
+zip 안의 파일
+
+- `billing.db`
+- `uploads/`
+- `manifest.json`
+
+동작
+
+- 코드: `backend/app/services/backup.py`
+- DB는 파일이 열린 채로 복사하지 않고 SQLite 백업으로 복사한다
+- 한국 시간 3시 이후, 그날 백업이 없으면 한 번 올린다
+- 서버가 3시에 꺼져 있었으면 이후 첫 확인 때 올린다
+- 같은 날 이미 올라간 백업이 있으면 다시 올리지 않는다
+- 30일이 지난 `daily/` 백업은 지운다
+- 키가 없으면 백업을 건너뛴다
+
+키는 Railway 백엔드 서비스 `my-streamlit-app-2`의 Variables에만 넣는다. GitHub, Vercel, 채팅에 넣지 않는다.
 
 | 환경변수 | 용도 |
 |---|---|
 | `NCLOUD_ACCESS_KEY` | 백업 전용 서브 계정 Access Key |
 | `NCLOUD_SECRET_KEY` | 백업 전용 서브 계정 Secret Key |
 | `NCLOUD_BACKUP_BUCKET` | 기본값 `tillion-backup` |
+
+복구
+
+1. 네이버 클라우드 콘솔에서 `tillion-backup` 버킷의 해당 날짜 zip을 받는다.
+2. zip을 풀어 `billing.db`와 `uploads`를 확인한다.
+3. 운영 서버를 멈춘 뒤 Railway 볼륨의 `/app/data/billing.db`와 `/app/data/uploads`를 백업 파일로 바꾼다.
+4. 서버를 다시 켜고 로그인, 주문, 송장 PDF가 보이는지 확인한다.
+
+```bash
+python -m pytest tests/test_backup.py -q
+```
 
 ## 로컬 개발
 
@@ -585,6 +639,8 @@ python -m pytest tests/test_return_info_upload.py tests/test_return_info_query.p
 - **feat(backup): 운영 DB와 업로드 파일을 네이버 클라우드에 매일 백업한다**
   - SQLite 백업으로 `billing.db`를 복사하고 `uploads`와 함께 zip으로 올린다
   - 버킷은 `tillion-backup`이고, 키는 Railway 환경변수에만 둔다
+- **docs: 운영 백업 대상, 저장 위치, 복구 순서를 README에 적는다**
+  - DB와 업로드 파일을 같이 보관하고, 30일이 지난 백업은 지운다
 - **docs(warehouse): 이지어드민 API 연동 기준을 문서로 남긴다**
   - 주문·상품·재고·로케이션은 받아 저장하고, 송장 이미지 조회는 쓰지 않는다
   - 국내출고 송장은 주문정보와 우체국 집배코드로 자체 출력한다
